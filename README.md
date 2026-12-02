@@ -1,4 +1,10 @@
-# PostForge Cloud / 0.1.1
+# PostForge Cloud / 0.2.0
+
+**Current release candidate:** see [Feature Parity release notes and deployment guide](PARITY-RELEASE.md). This guide supersedes the historical v0.1.1 setup below. Run the additive 0002 migration before merging. Google owner login and existing Wrangler configuration remain unchanged. No real platform publishing or storage activation is implied by this release.
+
+---
+
+## Historical v0.1.1 notes
 
 Private single-owner studio. Cloud migration of PostForge v8.1: keeps the original icon and workflow (media, review, scheduled posts, publishing), replaces local Python/SQLite/DPAPI with Workers/D1/AES-GCM. The public legal site remains at https://unfairlyris.github.io/postforge/. The private UI is an interim functional workspace, not the final visual direction.
 
