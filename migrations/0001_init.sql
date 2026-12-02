@@ -1,0 +1,9 @@
+CREATE TABLE IF NOT EXISTS media(id TEXT PRIMARY KEY, name TEXT NOT NULL, size INTEGER NOT NULL, state TEXT NOT NULL CHECK(state IN ('uploading','review','approved','rejected','deleted')), created INTEGER NOT NULL, deleted INTEGER, source TEXT NOT NULL DEFAULT 'browser', source_ref TEXT UNIQUE);
+CREATE TABLE IF NOT EXISTS posts(id TEXT PRIMARY KEY, media_id TEXT NOT NULL REFERENCES media(id), platform TEXT NOT NULL, title TEXT NOT NULL, caption TEXT NOT NULL, privacy TEXT NOT NULL, due INTEGER NOT NULL, state TEXT NOT NULL, remote_id TEXT, session TEXT, offset INTEGER NOT NULL DEFAULT 0, error TEXT, next_try INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, lease INTEGER NOT NULL DEFAULT 0, made_for_kids INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS post_due ON posts(state,next_try,due);
+CREATE INDEX IF NOT EXISTS post_media ON posts(media_id);
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+INSERT OR IGNORE INTO settings VALUES('paused','1');
+CREATE TABLE IF NOT EXISTS oauth(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,action TEXT NOT NULL,ref TEXT);
+CREATE UNIQUE INDEX IF NOT EXISTS once_per_platform ON posts(media_id,platform) WHERE state!='cancelled';
