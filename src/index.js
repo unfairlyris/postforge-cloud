@@ -9,21 +9,34 @@ const sha = async s => new Uint8Array(await crypto.subtle.digest('SHA-256',enc.e
 async function equal(a,b){if(!a||!b)return false;const x=await sha(a),y=await sha(b);let d=0;for(let i=0;i<x.length;i++)d|=x[i]^y[i];return d===0;}
 let jwksCache;
 export async function verifyOwner(req,e){
-  if(!e.OWNER_EMAIL||!e.ACCESS_AUD||!e.ACCESS_TEAM_DOMAIN) throw error('Access belum dikonfigurasi.',503);
-  const domain=e.ACCESS_TEAM_DOMAIN.toLowerCase();if(!/^[a-z0-9-]+\.cloudflareaccess\.com$/.test(domain))throw error('Access team invalid.',503);
-  const token=req.headers.get('Cf-Access-Jwt-Assertion');if(!token||token.length>16000)throw error('Authentication required.',401);
+  const fail = (reason, message='Access denied.', status=403) => {
+    console.warn('[PostForge Auth] '+reason);
+    throw error(message,status);
+  };
+  if(!e.OWNER_EMAIL||!e.ACCESS_AUD||!e.ACCESS_TEAM_DOMAIN) fail('Missing runtime configuration','Access belum dikonfigurasi.',503);
+  const domain=e.ACCESS_TEAM_DOMAIN.toLowerCase();
+  if(!/^[a-z0-9-]+\.cloudflareaccess\.com$/.test(domain))fail('Invalid configured team domain','Access team invalid.',503);
+  const token=req.headers.get('Cf-Access-Jwt-Assertion');
+  if(!token||token.length>16000)fail('JWT header missing or invalid length','Authentication required.',401);
+  let stage='JWT format';
   try{
-    const [h,p,s,...rest]=token.split('.');if(rest.length||!s)throw 0;
+    const [h,p,s,...rest]=token.split('.');if(rest.length||!h||!p||!s)throw 0;
     const header=JSON.parse(dec.decode(un64(h))),claims=JSON.parse(dec.decode(un64(p)));
-    if(header.alg!=='RS256'||!header.kid||claims.iss!==`https://${domain}`||!Array.isArray(claims.aud)||!claims.aud.includes(e.ACCESS_AUD)||!Number.isFinite(claims.exp)||claims.exp<=now()||(claims.nbf&&claims.nbf>now()+30)||typeof claims.email!=='string'||claims.email.toLowerCase()!==e.OWNER_EMAIL.toLowerCase())throw 0;
+    stage='JWT algorithm or key ID';if(header.alg!=='RS256'||!header.kid)throw 0;
+    stage='Issuer mismatch';if(claims.iss!==`https://${domain}`)throw 0;
+    stage='Audience mismatch';if(!Array.isArray(claims.aud)||!claims.aud.includes(e.ACCESS_AUD))throw 0;
+    stage='Expired or invalid expiration';if(!Number.isFinite(claims.exp)||claims.exp<=now())throw 0;
+    stage='Token not yet valid';if(claims.nbf&&claims.nbf>now()+30)throw 0;
+    stage='Owner email mismatch or missing';if(typeof claims.email!=='string'||claims.email.toLowerCase()!==e.OWNER_EMAIL.toLowerCase())throw 0;
+    stage='JWKS fetch or response';
     if(!jwksCache||jwksCache.domain!==domain||jwksCache.until<now()||!jwksCache.keys.some(k=>k.kid===header.kid)){
-      const r=await fetch(`https://${domain}/cdn-cgi/access/certs`,{redirect:'error'});if(!r.ok)throw 0;const j=await r.json();jwksCache={domain,keys:j.keys,until:now()+300};
+      const r=await fetch(`https://${domain}/cdn-cgi/access/certs`,{redirect:'error'});if(!r.ok)throw 0;const j=await r.json();if(!Array.isArray(j.keys))throw 0;jwksCache={domain,keys:j.keys,until:now()+300};
     }
-    const jwk=jwksCache.keys.find(k=>k.kid===header.kid);if(!jwk)throw 0;
-    const key=await crypto.subtle.importKey('jwk',jwk,{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['verify']);
-    if(!await crypto.subtle.verify('RSASSA-PKCS1-v1_5',key,un64(s),enc.encode(`${h}.${p}`)))throw 0;
+    stage='Signing key not found';const jwk=jwksCache.keys.find(k=>k.kid===header.kid);if(!jwk)throw 0;
+    stage='Signing key import';const key=await crypto.subtle.importKey('jwk',jwk,{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['verify']);
+    stage='Signature verification';if(!await crypto.subtle.verify('RSASSA-PKCS1-v1_5',key,un64(s),enc.encode(`${h}.${p}`)))throw 0;
     return claims.email;
-  }catch{throw error('Access denied.',403);}
+  }catch{fail(stage);}
 }
 const run=(e,q,...a)=>e.DB.prepare(q).bind(...a).run();
 const one=(e,q,...a)=>e.DB.prepare(q).bind(...a).first();
