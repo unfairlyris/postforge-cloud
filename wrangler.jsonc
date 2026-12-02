@@ -10,4 +10,5 @@
   "d1_databases":[{"binding":"DB","database_name":"postforge-cloud","database_id":"adbeb2ad-9a46-414f-b721-ffd5494d19e9"}]
   // Only add R2 binding after reviewing R2 billing and explicitly enabling it:
   // ,"r2_buckets":[{"binding":"MEDIA","bucket_name":"postforge-private-media"}]
+  "keep_vars": true,
 }
