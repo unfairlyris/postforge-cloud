@@ -2,6 +2,7 @@
   "name": "postforge-cloud",
   "main": "src/index.js",
   "compatibility_date": "2026-12-02",
+  "compatibility_flags": ["fetch_redirect_error"],
   "workers_dev": true,
   "preview_urls": false,
   "keep_vars": true,
