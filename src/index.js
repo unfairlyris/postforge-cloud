@@ -7,37 +7,21 @@ const b64 = x => btoa(String.fromCharCode(...new Uint8Array(x))).replace(/\+/g,'
 const un64 = x => Uint8Array.from(atob(x.replace(/-/g,'+').replace(/_/g,'/').padEnd(Math.ceil(x.length/4)*4,'=')), c=>c.charCodeAt(0));
 const sha = async s => new Uint8Array(await crypto.subtle.digest('SHA-256',enc.encode(s)));
 async function equal(a,b){if(!a||!b)return false;const x=await sha(a),y=await sha(b);let d=0;for(let i=0;i<x.length;i++)d|=x[i]^y[i];return d===0;}
-let jwksCache;
-export async function verifyOwner(req,e){
-  const fail = (reason, message='Access denied.', status=403) => {
-    console.warn('[PostForge Auth] '+reason);
-    throw error(message,status);
-  };
-  if(!e.OWNER_EMAIL||!e.ACCESS_AUD||!e.ACCESS_TEAM_DOMAIN) fail('Missing runtime configuration','Access belum dikonfigurasi.',503);
-  const domain=e.ACCESS_TEAM_DOMAIN.toLowerCase();
-  if(!/^[a-z0-9-]+\.cloudflareaccess\.com$/.test(domain))fail('Invalid configured team domain','Access team invalid.',503);
-  const token=req.headers.get('Cf-Access-Jwt-Assertion');
-  if(!token||token.length>16000)fail('JWT header missing or invalid length','Authentication required.',401);
-  let stage='JWT format';
-  try{
-    const [h,p,s,...rest]=token.split('.');if(rest.length||!h||!p||!s)throw 0;
-    const header=JSON.parse(dec.decode(un64(h))),claims=JSON.parse(dec.decode(un64(p)));
-    stage='JWT algorithm or key ID';if(header.alg!=='RS256'||!header.kid)throw 0;
-    stage='Issuer mismatch';if(claims.iss!==`https://${domain}`)throw 0;
-    stage='Audience mismatch';if(!Array.isArray(claims.aud)||!claims.aud.includes(e.ACCESS_AUD))throw 0;
-    stage='Expired or invalid expiration';if(!Number.isFinite(claims.exp)||claims.exp<=now())throw 0;
-    stage='Token not yet valid';if(claims.nbf&&claims.nbf>now()+30)throw 0;
-    stage='Owner email mismatch or missing';if(typeof claims.email!=='string'||claims.email.toLowerCase()!==e.OWNER_EMAIL.toLowerCase())throw 0;
-    stage='JWKS fetch or response';
-    if(!jwksCache||jwksCache.domain!==domain||jwksCache.until<now()||!jwksCache.keys.some(k=>k.kid===header.kid)){
-      const r=await fetch(`https://${domain}/cdn-cgi/access/certs`,{redirect:'error'});if(!r.ok)throw 0;const j=await r.json();if(!Array.isArray(j.keys))throw 0;jwksCache={domain,keys:j.keys,until:now()+300};
-    }
-    stage='Signing key not found';const jwk=jwksCache.keys.find(k=>k.kid===header.kid);if(!jwk)throw 0;
-    stage='Signing key import';const key=await crypto.subtle.importKey('jwk',jwk,{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['verify']);
-    stage='Signature verification';if(!await crypto.subtle.verify('RSASSA-PKCS1-v1_5',key,un64(s),enc.encode(`${h}.${p}`)))throw 0;
-    return claims.email;
-  }catch{fail(stage);}
-}
+// Google owner sign-in is separate from the YouTube publishing OAuth client.
+const SESSION='__Host-pf_session', TX='__Host-pf_login';
+const random=()=>b64(crypto.getRandomValues(new Uint8Array(32)));
+const loginReady=e=>!!(e.OWNER_EMAIL&&e.APP_ORIGIN&&e.LOGIN_GOOGLE_CLIENT_ID&&e.LOGIN_GOOGLE_CLIENT_SECRET&&/^[A-Za-z0-9_-]{43}$/.test(e.SESSION_SECRET||'')&&un64(e.SESSION_SECRET).length===32);
+const sessionKey=e=>crypto.subtle.importKey('raw',un64(e.SESSION_SECRET),{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);
+async function signed(e,value){const p=b64(enc.encode(JSON.stringify(value)));return p+'.'+b64(await crypto.subtle.sign('HMAC',await sessionKey(e),enc.encode(p)));}
+async function readSigned(e,s,kind){try{if(!s||s.length>4096)return null;const [p,m,...rest]=s.split('.');if(!m||rest.length||!await crypto.subtle.verify('HMAC',await sessionKey(e),un64(m),enc.encode(p)))return null;const v=JSON.parse(dec.decode(un64(p)));return v.kind===kind&&Number.isSafeInteger(v.exp)&&v.exp>now()?v:null;}catch{return null;}}
+function cookie(req,name){return (req.headers.get('cookie')||'').split(';').map(s=>s.trim()).find(s=>s.startsWith(name+'='))?.slice(name.length+1)||'';}
+const setCookie=(name,value,age)=>`${name}=${value}; Path=/; Max-Age=${age}; Secure; HttpOnly; SameSite=Lax`;
+function loginResponse(body,status=200,cookies=[],location){const h=new Headers({'cache-control':'no-store','content-type':'text/html; charset=utf-8','content-security-policy':"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",'x-content-type-options':'nosniff','referrer-policy':'no-referrer'});for(const c of cookies)h.append('set-cookie',c);if(location)h.set('location',location);return new Response(body,{status,headers:h});}
+function loginPage(message='',status=200,ready=true,cookies=[]){return loginResponse(`<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PostForge — Sign in</title><style>*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f5f2eb;color:#293b55;font:16px system-ui,sans-serif;padding:24px}main{width:min(100%,390px)}.brand{font-weight:750;font-size:24px;letter-spacing:-1px}h1{font-size:38px;line-height:1.08;letter-spacing:-1.8px;margin:38px 0 12px}p{line-height:1.55;color:#526174}a{display:block;margin-top:26px;padding:14px 18px;background:#293b55;color:white;text-align:center;text-decoration:none;border-radius:8px;font-weight:600}small{display:block;margin-top:22px;color:#526174}.notice{color:#8c3535}</style></head><body><main><div class="brand">✦ PostForge</div><h1>Welcome to your studio.</h1><p>Private workspace. Sign in with your authorized Google account.</p>${message?`<p class="notice">${message}</p>`:''}${ready?'<a href="/auth/google">Continue with Google</a>':''}<small>Owner access only · No public registration</small></main></body></html>`,status,cookies);}
+export async function verifyOwner(req,e){origin(req,e);if(!loginReady(e))throw error('Google login belum dikonfigurasi.',503);const s=await readSigned(e,cookie(req,SESSION),'session');if(!s||typeof s.email!=='string'||s.email!==e.OWNER_EMAIL.trim().toLowerCase()||typeof s.sub!=='string'||!s.sub)throw error('Authentication required.',401);return s.email;}
+async function loginStart(req,e){const o=origin(req,e);if(!loginReady(e))return loginPage('Google login belum dikonfigurasi.',503,false);const state=random(),verifier=random(),nonce=random();const u=new URL('https://accounts.google.com/o/oauth2/v2/auth');u.search=new URLSearchParams({client_id:e.LOGIN_GOOGLE_CLIENT_ID,redirect_uri:o+'/auth/google/callback',response_type:'code',scope:'openid email',state,nonce,code_challenge:b64(await sha(verifier)),code_challenge_method:'S256',prompt:'select_account',login_hint:e.OWNER_EMAIL});return loginResponse(null,303,[setCookie(TX,await signed(e,{kind:'login',state,verifier,nonce,exp:now()+600}),600)],u.href);}
+async function googleIdentity(token,e,nonce){if(typeof token!=='string'||token.length>16000)throw 0;const [h,p,s,...rest]=token.split('.');if(!s||rest.length)throw 0;const head=JSON.parse(dec.decode(un64(h))),c=JSON.parse(dec.decode(un64(p)));if(head.alg!=='RS256'||typeof head.kid!=='string'||!['https://accounts.google.com','accounts.google.com'].includes(c.iss)||c.aud!==e.LOGIN_GOOGLE_CLIENT_ID||(c.azp&&c.azp!==e.LOGIN_GOOGLE_CLIENT_ID)||!Number.isSafeInteger(c.exp)||c.exp<=now()||!Number.isSafeInteger(c.iat)||c.iat>now()+60||c.nonce!==nonce||c.email_verified!==true||typeof c.email!=='string'||typeof c.sub!=='string'||!c.sub)throw 0;const r=await fetch('https://www.googleapis.com/oauth2/v3/certs',{redirect:'error'});if(!r.ok)throw 0;const jwk=(await r.json()).keys?.find(k=>k.kid===head.kid&&k.kty==='RSA');if(!jwk)throw 0;const key=await crypto.subtle.importKey('jwk',jwk,{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['verify']);if(!await crypto.subtle.verify('RSASSA-PKCS1-v1_5',key,un64(s),enc.encode(h+'.'+p)))throw 0;return c;}
+async function loginCallback(req,e,u){const o=origin(req,e);if(!loginReady(e))return loginPage('Google login belum dikonfigurasi.',503,false);const clear=setCookie(TX,'',0),s=await readSigned(e,cookie(req,TX),'login'),code=u.searchParams.get('code');if(!s||!code||code.length>4096||!await equal(s.state,u.searchParams.get('state')))return loginPage('Login kedaluwarsa atau dibatalkan. Coba lagi.',403,true,[clear]);try{const r=await fetch('https://oauth2.googleapis.com/token',{method:'POST',body:new URLSearchParams({client_id:e.LOGIN_GOOGLE_CLIENT_ID,client_secret:e.LOGIN_GOOGLE_CLIENT_SECRET,grant_type:'authorization_code',code,redirect_uri:o+'/auth/google/callback',code_verifier:s.verifier}),redirect:'error'});if(!r.ok)throw 0;const c=await googleIdentity((await r.json()).id_token,e,s.nonce);if(c.email.toLowerCase()!==e.OWNER_EMAIL.trim().toLowerCase())return loginPage('Akun Google ini tidak diizinkan.',403,true,[clear]);const session=await signed(e,{kind:'session',email:c.email.toLowerCase(),sub:c.sub,exp:now()+28800});return loginResponse(null,303,[clear,setCookie(SESSION,session,28800)],o+'/');}catch{return loginPage('Google tidak dapat memverifikasi login. Coba lagi atau periksa konfigurasi OAuth.',403,true,[clear]);}}
 const run=(e,q,...a)=>e.DB.prepare(q).bind(...a).run();
 const one=(e,q,...a)=>e.DB.prepare(q).bind(...a).first();
 const all=async(e,q,...a)=>(await e.DB.prepare(q).bind(...a).all()).results;
@@ -82,7 +66,12 @@ async function tick(e){if(await setting(e,'paused')!=='0'||!e.MEDIA)return;const
 }
 async function handler(req,e){const u=new URL(req.url),p=u.pathname;const method=req.method;
   if(p==='/api/v1/worker/upload'&&method==='POST'){origin(req,e);if(!e.WORKER_TOKEN||e.WORKER_TOKEN.length<32||!await equal(req.headers.get('authorization'),'Bearer '+e.WORKER_TOKEN))throw error('Worker access denied.',401);return upload(req,e,'openshorts');}
-  const owner=await verifyOwner(req,e);if(method==='POST'){if(req.headers.get('origin')!==origin(req,e))throw error('Origin denied.',403);}
+  origin(req,e);
+  if(p==='/auth/google'&&method==='GET')return loginStart(req,e);
+  if(p==='/auth/google/callback'&&method==='GET')return loginCallback(req,e,u);
+  if(p==='/auth/logout'&&method==='POST'){if(req.headers.get('origin')!==e.APP_ORIGIN)throw error('Origin denied.',403);return loginResponse(null,303,[setCookie(SESSION,'',0),setCookie(TX,'',0)],e.APP_ORIGIN+'/');}
+  let owner;try{owner=await verifyOwner(req,e);}catch(err){if((p==='/'||p==='/index.html')&&method==='GET')return loginPage(err.status===503?'Google login belum dikonfigurasi.':'',err.status===503?503:200,err.status!==503);throw err;}
+  if(method==='POST'){if(req.headers.get('origin')!==origin(req,e))throw error('Origin denied.',403);}
   if(p==='/api/state'&&method==='GET'){return json({owner,storageUsed:(await one(e,"SELECT COALESCE(SUM(size),0) AS total FROM media WHERE state!='deleted'")).total,storageEnabled:!!e.MEDIA,storageLimit:maxStorage(e),fileLimit:maxFile(e),paused:await setting(e,'paused')!=='0',youtubeConnected:!!await one(e,"SELECT key FROM oauth WHERE key='youtube'"),media:await all(e,'SELECT * FROM media ORDER BY created DESC LIMIT 500'),posts:await all(e,'SELECT id,media_id,platform,title,caption,privacy,due,state,remote_id,offset,error,updated,made_for_kids FROM posts ORDER BY due DESC LIMIT 500'),audit:await all(e,'SELECT * FROM audit ORDER BY id DESC LIMIT 30')});}
   if(p==='/api/upload'&&method==='POST')return upload(req,e,'browser');
   let match=/^\/api\/media\/([a-f0-9-]+)(\/download)?$/.exec(p);if(match&&method==='GET')return preview(req,e,match[1],!!match[2]);
