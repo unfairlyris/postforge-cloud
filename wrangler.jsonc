@@ -7,7 +7,7 @@
   "assets": {"directory":"./public","binding":"ASSETS","run_worker_first":true},
   "triggers": {"crons":["* * * * *"]},
   "vars": {"OWNER_EMAIL":"", "ACCESS_TEAM_DOMAIN":"", "ACCESS_AUD":"", "APP_ORIGIN":"", "MAX_STORAGE_BYTES":"1000000000", "MAX_FILE_BYTES":"80000000"},
-  "d1_databases":[{"binding":"DB","database_name":"postforge-cloud","database_id":"REPLACE_WITH_D1_ID"}]
+  "d1_databases":[{"binding":"DB","database_name":"postforge-cloud","database_id":"adbeb2ad-9a46-414f-b721-ffd5494d19e9"}]
   // Only add R2 binding after reviewing R2 billing and explicitly enabling it:
   // ,"r2_buckets":[{"binding":"MEDIA","bucket_name":"postforge-private-media"}]
 }
