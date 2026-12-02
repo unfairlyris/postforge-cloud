@@ -19,9 +19,83 @@ const setCookie=(name,value,age)=>`${name}=${value}; Path=/; Max-Age=${age}; Sec
 function loginResponse(body,status=200,cookies=[],location){const h=new Headers({'cache-control':'no-store','content-type':'text/html; charset=utf-8','content-security-policy':"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",'x-content-type-options':'nosniff','referrer-policy':'no-referrer'});for(const c of cookies)h.append('set-cookie',c);if(location)h.set('location',location);return new Response(body,{status,headers:h});}
 function loginPage(message='',status=200,ready=true,cookies=[]){return loginResponse(`<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PostForge — Sign in</title><style>*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f5f2eb;color:#293b55;font:16px system-ui,sans-serif;padding:24px}main{width:min(100%,390px)}.brand{font-weight:750;font-size:24px;letter-spacing:-1px}h1{font-size:38px;line-height:1.08;letter-spacing:-1.8px;margin:38px 0 12px}p{line-height:1.55;color:#526174}a{display:block;margin-top:26px;padding:14px 18px;background:#293b55;color:white;text-align:center;text-decoration:none;border-radius:8px;font-weight:600}small{display:block;margin-top:22px;color:#526174}.notice{color:#8c3535}</style></head><body><main><div class="brand">✦ PostForge</div><h1>Welcome to your studio.</h1><p>Private workspace. Sign in with your authorized Google account.</p>${message?`<p class="notice">${message}</p>`:''}${ready?'<a href="/auth/google">Continue with Google</a>':''}<small>Owner access only · No public registration</small></main></body></html>`,status,cookies);}
 export async function verifyOwner(req,e){origin(req,e);if(!loginReady(e))throw error('Google login belum dikonfigurasi.',503);const s=await readSigned(e,cookie(req,SESSION),'session');if(!s||typeof s.email!=='string'||s.email!==e.OWNER_EMAIL.trim().toLowerCase()||typeof s.sub!=='string'||!s.sub)throw error('Authentication required.',401);return s.email;}
-async function loginStart(req,e){const o=origin(req,e);if(!loginReady(e))return loginPage('Google login belum dikonfigurasi.',503,false);const state=random(),verifier=random(),nonce=random();const u=new URL('https://accounts.google.com/o/oauth2/v2/auth');u.search=new URLSearchParams({client_id:e.LOGIN_GOOGLE_CLIENT_ID,redirect_uri:o+'/auth/google/callback',response_type:'code',scope:'openid email',state,nonce,code_challenge:b64(await sha(verifier)),code_challenge_method:'S256',prompt:'select_account',login_hint:e.OWNER_EMAIL});return loginResponse(null,303,[setCookie(TX,await signed(e,{kind:'login',state,verifier,nonce,exp:now()+600}),600)],u.href);}
-async function googleIdentity(token,e,nonce){if(typeof token!=='string'||token.length>16000)throw 0;const [h,p,s,...rest]=token.split('.');if(!s||rest.length)throw 0;const head=JSON.parse(dec.decode(un64(h))),c=JSON.parse(dec.decode(un64(p)));if(head.alg!=='RS256'||typeof head.kid!=='string'||!['https://accounts.google.com','accounts.google.com'].includes(c.iss)||c.aud!==e.LOGIN_GOOGLE_CLIENT_ID||(c.azp&&c.azp!==e.LOGIN_GOOGLE_CLIENT_ID)||!Number.isSafeInteger(c.exp)||c.exp<=now()||!Number.isSafeInteger(c.iat)||c.iat>now()+60||c.nonce!==nonce||c.email_verified!==true||typeof c.email!=='string'||typeof c.sub!=='string'||!c.sub)throw 0;const r=await fetch('https://www.googleapis.com/oauth2/v3/certs',{redirect:'error'});if(!r.ok)throw 0;const jwk=(await r.json()).keys?.find(k=>k.kid===head.kid&&k.kty==='RSA');if(!jwk)throw 0;const key=await crypto.subtle.importKey('jwk',jwk,{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['verify']);if(!await crypto.subtle.verify('RSASSA-PKCS1-v1_5',key,un64(s),enc.encode(h+'.'+p)))throw 0;return c;}
-async function loginCallback(req,e,u){const o=origin(req,e);if(!loginReady(e))return loginPage('Google login belum dikonfigurasi.',503,false);const clear=setCookie(TX,'',0),s=await readSigned(e,cookie(req,TX),'login'),code=u.searchParams.get('code');if(!s||!code||code.length>4096||!await equal(s.state,u.searchParams.get('state')))return loginPage('Login kedaluwarsa atau dibatalkan. Coba lagi.',403,true,[clear]);try{const r=await fetch('https://oauth2.googleapis.com/token',{method:'POST',body:new URLSearchParams({client_id:e.LOGIN_GOOGLE_CLIENT_ID,client_secret:e.LOGIN_GOOGLE_CLIENT_SECRET,grant_type:'authorization_code',code,redirect_uri:o+'/auth/google/callback',code_verifier:s.verifier}),redirect:'error'});if(!r.ok)throw 0;const c=await googleIdentity((await r.json()).id_token,e,s.nonce);if(c.email.toLowerCase()!==e.OWNER_EMAIL.trim().toLowerCase())return loginPage('Akun Google ini tidak diizinkan.',403,true,[clear]);const session=await signed(e,{kind:'session',email:c.email.toLowerCase(),sub:c.sub,exp:now()+28800});return loginResponse(null,303,[clear,setCookie(SESSION,session,28800)],o+'/');}catch{return loginPage('Google tidak dapat memverifikasi login. Coba lagi atau periksa konfigurasi OAuth.',403,true,[clear]);}}
+async function loginStart(req,e){const o=origin(req,e);if(!loginReady(e))return loginPage('Google login belum dikonfigurasi.',503,false);const state=random(),verifier=random(),nonce=random();const u=new URL('https://accounts.google.com/o/oauth2/v2/auth');u.search=new URLSearchParams({client_id:e.LOGIN_GOOGLE_CLIENT_ID.trim(),redirect_uri:o+'/auth/google/callback',response_type:'code',scope:'openid email',state,nonce,code_challenge:b64(await sha(verifier)),code_challenge_method:'S256',prompt:'select_account',login_hint:e.OWNER_EMAIL});return loginResponse(null,303,[setCookie(TX,await signed(e,{kind:'login',state,verifier,nonce,exp:now()+600}),600)],u.href);}
+// Accept Google's documented verified-email representation, but never truthy strings such as "false".
+const loginFail=(code)=>{throw Object.assign(new Error(code),{loginCode:code});};
+async function googleIdentity(token,e,nonce){
+  if(typeof token!=='string'||token.length>16000)loginFail('ID_TOKEN_MISSING');
+  const [h,p,s,...rest]=token.split('.');
+  if(!h||!p||!s||rest.length)loginFail('ID_TOKEN_FORMAT');
+  let head,c;
+  try{head=JSON.parse(dec.decode(un64(h)));c=JSON.parse(dec.decode(un64(p)));}catch{loginFail('ID_TOKEN_FORMAT');}
+  if(!head||!c||head.alg!=='RS256'||typeof head.kid!=='string')loginFail('ID_TOKEN_ALGORITHM');
+  if(!['https://accounts.google.com','accounts.google.com'].includes(c.iss))loginFail('ISSUER');
+  if(c.aud!==e.LOGIN_GOOGLE_CLIENT_ID.trim()||(c.azp&&c.azp!==e.LOGIN_GOOGLE_CLIENT_ID.trim()))loginFail('CLIENT_ID');
+  if(!Number.isSafeInteger(c.exp)||c.exp<=now()||!Number.isSafeInteger(c.iat)||c.iat>now()+60)loginFail('TOKEN_TIME');
+  if(c.nonce!==nonce)loginFail('NONCE');
+  if(c.email_verified!==true&&c.email_verified!=='true')loginFail('EMAIL_UNVERIFIED');
+  if(typeof c.email!=='string'||typeof c.sub!=='string'||!c.sub)loginFail('IDENTITY_MISSING');
+  let jwk;
+  try{
+    const r=await fetch('https://www.googleapis.com/oauth2/v3/certs',{redirect:'error'});
+    if(!r.ok)loginFail('CERTIFICATES');
+    jwk=(await r.json()).keys?.find(k=>k.kid===head.kid&&k.kty==='RSA');
+  }catch{loginFail('CERTIFICATES');}
+  if(!jwk)loginFail('CERTIFICATE_KEY');
+  let valid=false;
+  try{const key=await crypto.subtle.importKey('jwk',jwk,{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['verify']);valid=await crypto.subtle.verify('RSASSA-PKCS1-v1_5',key,un64(s),enc.encode(h+'.'+p));}catch{loginFail('SIGNATURE');}
+  if(!valid)loginFail('SIGNATURE');
+  return c;
+}
+const loginMessages={
+  INVALID_CLIENT:'Google menolak Client ID atau Client Secret. Periksa LOGIN_GOOGLE_CLIENT_ID dan LOGIN_GOOGLE_CLIENT_SECRET.',
+  INVALID_GRANT:'Kode login sudah tidak berlaku atau konfigurasi redirect URI tidak cocok. Mulai login baru.',
+  UNAUTHORIZED_CLIENT:'Google tidak mengizinkan OAuth client ini. Periksa tipe Web application dan konfigurasi client.',
+  REDIRECT_URI:'Redirect URI Google tidak cocok dengan callback PostForge.',
+  TOKEN_HTTP:'Google menolak pertukaran kode OAuth. Periksa konfigurasi Google.',
+  TOKEN_NETWORK:'PostForge gagal menghubungi server token Google. Coba lagi.',
+  TOKEN_RESPONSE:'Respons server token Google tidak valid.',
+  ID_TOKEN_MISSING:'Google tidak mengirim ID token. Periksa scope openid.',
+  ID_TOKEN_FORMAT:'Format ID token Google tidak valid.',
+  ID_TOKEN_ALGORITHM:'Algoritma ID token Google tidak valid.',
+  ISSUER:'Penerbit ID token tidak cocok.',
+  CLIENT_ID:'ID token diterbitkan untuk OAuth Client ID lain.',
+  TOKEN_TIME:'Masa berlaku ID token tidak valid.',
+  NONCE:'Sesi login tidak cocok. Mulai login baru.',
+  EMAIL_UNVERIFIED:'Email Google belum terverifikasi.',
+  IDENTITY_MISSING:'Identitas akun Google tidak lengkap.',
+  CERTIFICATES:'PostForge gagal mengambil sertifikat Google. Coba lagi.',
+  CERTIFICATE_KEY:'Kunci penandatangan Google tidak ditemukan. Coba lagi.',
+  SIGNATURE:'Tanda tangan ID token Google tidak dapat diverifikasi.',
+  SESSION:'PostForge gagal membuat sesi aman.'
+};
+async function loginCallback(req,e,u){
+  const o=origin(req,e);
+  if(!loginReady(e))return loginPage('Google login belum dikonfigurasi.',503,false);
+  const clear=setCookie(TX,'',0),s=await readSigned(e,cookie(req,TX),'login'),code=u.searchParams.get('code');
+  if(!s||!code||code.length>4096||!await equal(s.state,u.searchParams.get('state')))return loginPage('Login kedaluwarsa atau dibatalkan. Coba lagi.',403,true,[clear]);
+  let stage='TOKEN_NETWORK';
+  try{
+    const r=await fetch('https://oauth2.googleapis.com/token',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:e.LOGIN_GOOGLE_CLIENT_ID.trim(),client_secret:e.LOGIN_GOOGLE_CLIENT_SECRET.trim(),grant_type:'authorization_code',code,redirect_uri:o+'/auth/google/callback',code_verifier:s.verifier}),redirect:'error'});
+    stage='TOKEN_RESPONSE';
+    let result;
+    try{result=await r.json();}catch{loginFail(r.ok?'TOKEN_RESPONSE':'TOKEN_HTTP');}
+    if(!r.ok){
+      const known={invalid_client:'INVALID_CLIENT',invalid_grant:'INVALID_GRANT',unauthorized_client:'UNAUTHORIZED_CLIENT',redirect_uri_mismatch:'REDIRECT_URI'};
+      loginFail(Object.hasOwn(known,result?.error)?known[result.error]:'TOKEN_HTTP');
+    }
+    stage='ID_TOKEN_FORMAT';
+    const c=await googleIdentity(result?.id_token,e,s.nonce);
+    if(c.email.toLowerCase()!==e.OWNER_EMAIL.trim().toLowerCase())return loginPage('Akun Google ini tidak diizinkan.',403,true,[clear]);
+    stage='SESSION';
+    const session=await signed(e,{kind:'session',email:c.email.toLowerCase(),sub:c.sub,exp:now()+28800});
+    return loginResponse(null,303,[clear,setCookie(SESSION,session,28800)],o+'/');
+  }catch(err){
+    const reason=Object.hasOwn(loginMessages,err?.loginCode)?err.loginCode:stage;
+    console.warn('[PostForge Google Login] '+reason);
+    return loginPage(loginMessages[reason]+' ('+reason+')',403,true,[clear]);
+  }
+}
 const run=(e,q,...a)=>e.DB.prepare(q).bind(...a).run();
 const one=(e,q,...a)=>e.DB.prepare(q).bind(...a).first();
 const all=async(e,q,...a)=>(await e.DB.prepare(q).bind(...a).all()).results;
