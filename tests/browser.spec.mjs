@@ -10,7 +10,7 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  page.on('pageerror',e=>errors.push(e.message));
  const now=Math.floor(Date.now()/1000),post={id:'p1',media_id:'m1',platform:'youtube',title:'Clip A',caption:'caption',state:'review',due:now,updated:now,error:'Mock failure',privacy:'private',attempts:2},media={id:'m1',name:'clip.mp4',state:'approved',created:now,size:100};
  const notification={id:'post:p1:'+now,severity:'error',title:'Publikasi perlu perhatian',detail:'Clip A',at:now,target:'jobs',postId:'p1'};
- let read=false;const jobs=[];const submitted=[];const clouds=new Map();const transfers=new Map();const assignments=[];const presets=[{id:'preset1',kind:'publishing',name:'Gaming preset',category:'Gaming',favorite:false,platforms:['youtube','instagram'],privacy:'public',accountId:'legacy',title:'{{title}}',caption:'{{filename}} #gaming',overrides:{instagram:{caption:'IG {{title}}'}}},{id:'tags1',kind:'hashtags',name:'Gaming tags',category:'Gaming',favorite:true,hashtags:'#shorts #gaming'}];const freshMedia={id:'m2',name:'new-clip.mp4',state:'approved',created:now,size:100};const tt={id:'p3',media_id:'m1',platform:'tiktok',title:'TikTok Clip',caption:'caption',state:'manual',privacy:'private',due:now,updated:now};const ig={id:'p2',media_id:'m1',platform:'instagram',title:'Meta Clip',caption:'caption',state:'manual',privacy:'public',due:now,updated:now};
+ let read=false;const jobs=[];const submitted=[];const clouds=new Map();const transfers=new Map();const assignments=[];const sidecars=new Map();const presets=[{id:'preset1',kind:'publishing',name:'Gaming preset',category:'Gaming',favorite:false,platforms:['youtube','instagram'],privacy:'public',accountId:'legacy',title:'{{title}}',caption:'{{filename}} #gaming',overrides:{instagram:{caption:'IG {{title}}'}}},{id:'tags1',kind:'hashtags',name:'Gaming tags',category:'Gaming',favorite:true,hashtags:'#shorts #gaming'}];const freshMedia={id:'m2',name:'new-clip.mp4',state:'approved',created:now,size:100};const tt={id:'p3',media_id:'m1',platform:'tiktok',title:'TikTok Clip',caption:'caption',state:'manual',privacy:'private',due:now,updated:now};const ig={id:'p2',media_id:'m1',platform:'instagram',title:'Meta Clip',caption:'caption',state:'manual',privacy:'public',due:now,updated:now};
  await page.route('https://postforge.test/**',async route=>{
   const u=new URL(route.request().url()),p=u.pathname;
   if(p.startsWith('/api/')){
@@ -21,6 +21,8 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
    else if(p==='/api/studio/uploads/start'){const d=route.request().postDataJSON(),id='upload-'+transfers.size;transfers.set(id,{id,size:d.size,offset:0,state:'uploading'});data=transfers.get(id)}
    else if(p==='/api/studio/uploads/part'){const id=u.searchParams.get('id'),v=transfers.get(id);v.offset=route.request().postDataBuffer().length;data=v}
    else if(p==='/api/studio/uploads/complete'){const d=route.request().postDataJSON(),v=transfers.get(d.id);v.state='review';data=v}
+   else if(p==='/api/studio/assets/trash')data={rows:[]};
+   else if(p==='/api/studio/assets'){if(route.request().method()==='POST'){const d=route.request().postDataJSON();sidecars.set(d.id,{...(sidecars.get(d.id)||{}),...d,...(d.subtitle?{subtitleName:d.subtitle.name}:{})});data={ok:true}}else data={asset:sidecars.get(u.searchParams.get('id'))||{},variants:[]}}
    else if(p==='/api/studio/library/assign'){const d=route.request().postDataJSON();assignments.push(d);data={results:d.ids.map(id=>({id,ok:true}))}}
    else if(p==='/api/studio/presets'){if(route.request().method()==='GET')data={rows:presets};else{const d=route.request().postDataJSON();if(d.action==='save'){const i=presets.findIndex(p=>p.id===d.id);if(i>=0)presets[i]={...d.preset,id:d.id};else presets.push({...d.preset,id:'new-preset'});data={ok:true}}}}
    else if(p==='/api/studio/cloud-drafts/detail')data=clouds.get(u.searchParams.get('id'));
@@ -122,7 +124,7 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  await page.locator('#compose input[name=title]').fill('Preset source');
  await page.locator('#compose input[name=rights]').check();
  await page.locator('#mode').selectOption('now');
- await page.locator('[data-ext=preset-list]').click();
+ await page.locator('#compose [data-ext=preset-list]').click();
  await page.getByRole('heading',{name:'Publishing presets',exact:true}).waitFor();
  await page.locator('[data-ext=preset-preview][data-id=preset1]').click();
  await page.getByText('IG Preset source',{exact:true}).waitFor();
@@ -132,7 +134,7 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  assert.equal(await page.locator('#compose textarea[name=caption]').inputValue(),'new-clip.mp4 #gaming');
  await page.locator('[data-ext=composer-tab][data-value=instagram]').click();
  assert.equal(await page.locator('#composer-fields-instagram textarea').inputValue(),'IG Preset source');
- await page.locator('[data-ext=preset-list]').click();
+ await page.locator('#compose [data-ext=preset-list]').click();
  await page.locator('[data-ext=preset-favorite][data-id=preset1]').click();
  await page.getByRole('heading',{name:'★ Gaming preset',exact:true}).waitFor();
  await page.locator('[data-ext=preset-preview][data-id=tags1]').click();
@@ -149,6 +151,21 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  await page.locator('[data-media-drag="m1"]').first().dragTo(page.locator('.sidebar [data-go=compose]'));
  await page.locator('#mediaId').waitFor();assert.equal(await page.locator('#mediaId').inputValue(),'m1');
  assert.equal(await page.locator('#compose input[name=rights]').isChecked(),false);
+
+ await page.locator('.sidebar [data-go=content]').click();
+ await page.locator('[data-ext=library-detail]').first().click();
+ await page.locator('dialog [data-ext=asset-inspect]').click();
+ await page.getByRole('heading',{name:'Asset inspector',exact:true}).waitFor();
+ await page.locator('#assetform input[name=width]').fill('1080');
+ await page.locator('#assetform input[name=height]').fill('1920');
+ await page.locator('#assetform input[name=group]').fill('clip A');
+ const assetForm=await page.locator('#assetform').elementHandle();await page.locator('#assetform button[type=submit]').click();await page.waitForFunction(el=>!el.isConnected,assetForm);
+ await page.locator('[data-asset-file=subtitle]').setInputFiles({name:'clip.vtt',mimeType:'text/vtt',buffer:Buffer.from('WEBVTT\n\n00:00.000 --> 00:01.000\nHello')});
+ await page.getByRole('link',{name:'Unduh subtitle',exact:true}).waitFor();
+ assert.equal(sidecars.get('m1').subtitle.name,'clip.vtt');
+ await page.locator('dialog [data-close]').first().click();
+ await page.locator('[data-ext=asset-trash]').click();await page.getByText('Recycle bin kosong.',{exact:true}).waitFor();
+ await page.locator('dialog [data-close]').first().click();
  await page.setViewportSize({width:390,height:844});await page.locator('.sidebar [data-go=dashboard]').click();await page.getByRole('heading',{name:'Command Center',exact:true}).waitFor();assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2),'mobile dashboard overflow');
  assert.deepEqual(errors,[]);
  }finally{await browser.close()}

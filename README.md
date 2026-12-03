@@ -113,3 +113,5 @@ Batch 04C: opt-in cloud autosave, workspace recovery and version history, separa
 Batch 04D: reusable publishing presets and hashtag sets, literal variables, preview, favorites, JSON import/export. Applying publishing presets never schedules or publishes.
 
 Batch 04E: resumable multipart browser upload manager, multi-file drag/drop, media-to-collection and composer drag/drop. R2 remains private; files require review. See API docs for session expiry and recovery.
+
+Batch 04F: asset sidecars, variant metadata, recycle bin, attachment and bulk collection drag/drop, and explicit expired upload maintenance. R2 remains disabled by default.

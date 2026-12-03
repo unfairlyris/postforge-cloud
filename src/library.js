@@ -3,9 +3,9 @@ const valid=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(v);
 const clean=v=>typeof v==='string'?v.trim().slice(0,80):'';
 const parse=v=>{try{return JSON.parse(v)}catch{return null}};
 const cp='studio:collection:',mp='studio:media-collection:';
-const projection="m.id,m.name,m.size,m.state,m.created,m.source,s.value AS metadata,c.value AS collectionId";
+const projection="m.id,m.name,m.size,m.state,m.created,m.source,s.value AS metadata,c.value AS collectionId,EXISTS(SELECT 1 FROM settings a WHERE a.key='studio:asset:'||m.id AND json_extract(a.value,'$.cover.type') IS NOT NULL) AS hasCover";
 const joins=" FROM media m LEFT JOIN settings s ON s.key='studio:metadata:'||m.id LEFT JOIN settings c ON c.key='studio:media-collection:'||m.id ";
-const active="m.state IN ('review','approved','rejected')";
+const active="m.state IN ('review','approved','rejected') AND NOT EXISTS(SELECT 1 FROM settings t WHERE t.key='studio:trash:'||m.id) AND NOT EXISTS(SELECT 1 FROM settings t WHERE t.key='studio:deleting:'||m.id)";
 const safeMeta=v=>{const a=parse(v)||{};return {tags:a.tags||'',source:a.source||'',duration:a.duration??null,score:a.score??null,transcript:a.transcript||''}};
 const normalize=m=>{const {metadata,...rest}=m;return {...rest,metadata:safeMeta(metadata)}};
 export async function libraryRoute(req,e,x,u){
@@ -44,7 +44,7 @@ export async function libraryRoute(req,e,x,u){
  if(p==='/api/studio/library/assign'&&method==='POST'){
   const d=await x.body(req);if(!Array.isArray(d.ids)||!d.ids.length||d.ids.length>25||!d.ids.every(valid)||new Set(d.ids).size!==d.ids.length||!(d.collectionId===null||valid(d.collectionId)))throw x.error('Pilih 1–25 media dan collection valid.');
   if(d.collectionId!==null&&!await x.one(e,'SELECT key FROM settings WHERE key=?',cp+d.collectionId))throw x.error('Collection tidak ditemukan.',404);
-  const batch=d.ids.map(id=>d.collectionId===null?e.DB.prepare("DELETE FROM settings WHERE key=? AND EXISTS(SELECT 1 FROM media WHERE id=? AND state IN ('review','approved','rejected'))").bind(mp+id,id):e.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE EXISTS(SELECT 1 FROM media WHERE id=? AND state IN ('review','approved','rejected')) AND EXISTS(SELECT 1 FROM settings WHERE key=?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(mp+id,d.collectionId,id,cp+d.collectionId));
+  const batch=d.ids.map(id=>d.collectionId===null?e.DB.prepare("DELETE FROM settings WHERE key=? AND EXISTS(SELECT 1 FROM media WHERE id=? AND state IN ('review','approved','rejected') AND NOT EXISTS(SELECT 1 FROM settings WHERE key='studio:trash:'||media.id))").bind(mp+id,id):e.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE EXISTS(SELECT 1 FROM media WHERE id=? AND state IN ('review','approved','rejected') AND NOT EXISTS(SELECT 1 FROM settings WHERE key='studio:trash:'||media.id)) AND EXISTS(SELECT 1 FROM settings WHERE key=?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(mp+id,d.collectionId,id,cp+d.collectionId));
   const results=await e.DB.batch(batch);return {results:d.ids.map((id,i)=>({id,ok:!!results[i].meta?.changes}))};
  }
  throw x.error('Not found.',404);
