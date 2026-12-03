@@ -39,7 +39,7 @@ async function execute(e,x,id,row,dry,mediaId=null,automatic=false){
   const item={mediaId:m.id,name:m.name,steps,status:!pass?'filtered':existing?'duplicate':dry?'would_create':'pending'};
   results.push(item);if(!pass||existing||dry)continue;
   const postId=x.id();item.postId=postId;
-  stmts.push({item,stmt:e.DB.prepare("INSERT OR IGNORE INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated,made_for_kids) SELECT ?,?,?,?,?,'private',?,'draft',?,0 WHERE EXISTS(SELECT 1 FROM media WHERE id=? AND state='approved') AND NOT EXISTS(SELECT 1 FROM posts WHERE media_id=? AND platform=?) AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)").bind(postId,m.id,action.platform,m.name.replace(/\.[^.]+$/,'').slice(0,100)||'Untitled clip',action.caption,time,time,m.id,m.id,action.platform,key,row.value)});
+  stmts.push({item,stmt:e.DB.prepare("INSERT OR IGNORE INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated,made_for_kids) SELECT ?,?,?,?,?,'private',?,'draft',?,0 WHERE EXISTS(SELECT 1 FROM media WHERE id=? AND state='approved' AND size=? AND source=? AND (SELECT value FROM settings WHERE key='studio:metadata:'||media.id) IS ?) AND NOT EXISTS(SELECT 1 FROM posts WHERE media_id=? AND platform=?) AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)").bind(postId,m.id,action.platform,m.name.replace(/\.[^.]+$/,'').slice(0,100)||'Untitled clip',action.caption,time,time,m.id,m.size,m.source,m.metadata,m.id,action.platform,key,row.value)});
  }
  if(dry)return {dryRun:true,results,created:0};
  // Store run evidence in the same D1 transaction. The per-row status is reconstructed
@@ -47,7 +47,7 @@ async function execute(e,x,id,row,dry,mediaId=null,automatic=false){
  const run={id:runId,workflowId:id,name:w.name,revision:w.revision,at:time,automatic,results};
  const statements=[...stmts.map(v=>v.stmt),e.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)").bind(history+runId,JSON.stringify(run),key,row.value)];
  if(!mediaId)statements.push(e.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(cursorKey,rows.length===10?rows.at(-1).id:'',key,row.value));
- statements.push(e.DB.prepare("DELETE FROM settings WHERE key IN (SELECT key FROM settings WHERE key LIKE 'studio:workflow-run:%' ORDER BY CAST(json_extract(value,'$.at') AS INTEGER) DESC,key DESC LIMIT -1 OFFSET 100)"));
+ statements.push(e.DB.prepare("DELETE FROM settings WHERE key IN (SELECT key FROM settings WHERE key LIKE 'studio:workflow-run:%' ORDER BY CAST(json_extract(value,'$.at') AS INTEGER) DESC,key DESC LIMIT -1 OFFSET 100)").bind());
  const out=await e.DB.batch(statements);if(!out[stmts.length].meta?.changes)throw x.error('Workflow berubah. Muat ulang.',409);
  let created=0;stmts.forEach((v,i)=>{if(out[i].meta?.changes){v.item.status='created';created++}else v.item.status='skipped'});
  return {...run,created};
@@ -59,7 +59,7 @@ export async function workflowRoute(req,e,x,u){
  }
  if(req.method==='GET'&&p==='/api/studio/workflows/history'){
   const rows=await x.all(e,"SELECT value FROM settings WHERE key LIKE 'studio:workflow-run:%' ORDER BY CAST(json_extract(value,'$.at') AS INTEGER) DESC,key DESC LIMIT 20");
-  const runs=rows.map(r=>parse(r.value));for(const run of runs)for(const item of run.results)if(item.status==='pending'){item.status=await x.one(e,'SELECT id FROM posts WHERE id=?',item.postId)?'created':'skipped_or_removed'}
+  const runs=rows.map(r=>parse(r.value)),pending=runs.flatMap(r=>r.results.filter(item=>item.status==='pending')),ids=[...new Set(pending.map(item=>item.postId))],found=new Set();for(let i=0;i<ids.length;i+=50){const chunk=ids.slice(i,i+50);for(const p of await x.all(e,'SELECT id FROM posts WHERE id IN ('+chunk.map(()=>'?').join(',')+')',...chunk))found.add(p.id)}for(const item of pending)item.status=found.has(item.postId)?'created':'skipped_or_removed';
   return {rows:runs};
  }
  if(req.method!=='POST')throw x.error('Not found.',404);
