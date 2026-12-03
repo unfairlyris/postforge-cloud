@@ -105,3 +105,5 @@ Batch 03E adds experimental opt-in TikTok Inbox via approved API and verified me
 Batch 03F: local publishing monitor, WIB per-account new-job caps and TikTok token refresh. Provider quotas and production permissions remain external verification gates. See docs/STUDIO-API.md.
 
 Batch 04A: redesigned Content Studio composer with platform tabs, preview, counters and preflight. No change to provider activation or scheduling semantics.
+
+Batch 04B: paginated media library, virtual collections, grid/list and metadata inspector. See docs/STUDIO-API.md.

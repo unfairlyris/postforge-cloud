@@ -300,3 +300,25 @@ test('TikTok refresh token rotates only for the same account and legacy credenti
  assert.equal(db.prepare("SELECT COUNT(*) n FROM settings WHERE key LIKE 'studio:tt-refresh-lock:%'").get().n,0);
  }finally{globalThis.fetch=previous}
 });
+
+test('library pagination, search, distribution, virtual collections, access and bulk assignment',async()=>{
+ const {e,db}=setup();const now=Math.floor(Date.now()/1000);
+ for(let i=0;i<30;i++)db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES(?,?,?,?,?,?)").run('lib'+i,'Video '+i,100+i,'approved',now+i,'worker');
+ db.prepare("INSERT INTO settings(key,value) VALUES(?,?)").run('studio:metadata:lib0',JSON.stringify({tags:'special keyword',transcript:'long transcript',score:91}));
+ assert.equal((await call(e,'/api/studio/library',{auth:null})).status,401);
+ const get=async(s='')=>(await(await call(e,'/api/studio/library?'+s)).json());
+ let v=await get();assert.equal(v.total,30);assert.equal(v.rows.length,24);
+ assert.equal((await get('page=1')).rows.length,6);
+ v=await get('q=special');assert.equal(v.total,1);assert.equal(v.rows[0].id,'lib0');assert.equal(v.rows[0].metadata.transcript,undefined);
+ assert.equal((await call(e,'/api/studio/library?sort=invalid')).status,400);
+ const detail=await(await call(e,'/api/studio/library/detail?id=lib0')).json();assert.equal(detail.media.metadata.transcript,'long transcript');
+ const post=await call(e,'/api/schedule',{method:'POST',data:schedule('lib0',['instagram'])});assert.equal(post.status,200);
+ assert.equal((await get('platform=instagram')).total,1);assert.equal((await get('platform=unused')).total,29);
+ const create=await call(e,'/api/studio/library/collection',{method:'POST',data:{action:'create',name:'Highlights'}});assert.equal(create.status,200);const c=await create.json();
+ const assign=await call(e,'/api/studio/library/assign',{method:'POST',data:{ids:['lib0','lib1','missing'],collectionId:c.id}});assert.equal(assign.status,200);assert.deepEqual((await assign.json()).results.map(x=>x.ok),[true,true,false]);
+ v=await get('collection='+c.id);assert.equal(v.total,2);assert.equal(v.collections.find(x=>x.id===c.id).count,2);
+ assert.equal((await call(e,'/api/studio/library/collection',{method:'POST',data:{action:'rename',id:c.id,name:'New name'}})).status,200);
+ assert.equal((await get()).collections[0].name,'New name');
+ assert.equal((await call(e,'/api/studio/library/collection',{method:'POST',data:{action:'delete',id:c.id,confirm:true}})).status,200);
+ assert.equal((await get('collection=none')).total,30);assert.equal(db.prepare('SELECT COUNT(*) n FROM media').get().n,30);
+});
