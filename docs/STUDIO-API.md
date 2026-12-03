@@ -1,0 +1,31 @@
+# PostForge Cloud 0.2.0 — Studio extension
+This is an additive release. Existing Google owner authentication, YouTube publishing and D1 schema remain intact. Small bounded workspace records use namespaced keys in the existing settings table; no extra migration is required. For large catalogs, move metadata and templates to dedicated paginated tables before increasing limits.
+
+## What is implemented
+- Publishing Queue with paginated history and audit, ideas without media, caption templates, video metadata and tags, library sorting.
+- Explicit local composer draft save (browser only; no tokens stored), applying templates/ideas, navigation for 13 sections.
+- Owner-managed read-only API keys (random 32 bytes, SHA-256 digest stored, displayed once, revoke old key for rotation).
+- Worker heartbeat (existing upload token), live status inferred from last report; call from the compute host, no automatic OpenShorts hook yet.
+- On-demand YouTube channel verification and cumulative Data API statistics for up to 50 stored remote video IDs. Existing youtube.readonly scope; reconnect if needed. Not Analytics API watch time/retention.
+- Workflow matching dry run for tag and clip score; no automated publishing rules execute.
+- Cleanup now defaults OFF. Enable explicitly only with an archive. Deleted upload hashes can be reused.
+- Preferences store daily target and reporting timezone; these do not enforce scheduling limits or change browser-local scheduling yet.
+
+## API
+All browser endpoints require owner session and same-origin POST.
+- GET /api/studio: bounded workspace records and counts.
+- POST /api/studio: kind idea/template/metadata/rule/key/prefs, action save/delete; id as appropriate.
+- GET /api/studio/history?page=0: 50 posts, media and audit records per page.
+- POST /api/studio/youtube: on-demand live Data API snapshot.
+Machine endpoints (no browser session):
+- GET /api/v1/status, /api/v1/media?page=0, /api/v1/posts?page=0: Authorization: Bearer pf_... (read-only key).
+- POST /api/v1/worker/upload and /api/v1/worker/heartbeat: Authorization: Bearer WORKER_TOKEN, separate from read-only key.
+- Heartbeat JSON: {"id":"openshorts","status":"rendering","job":"clip-42","progress":42}. Report every 30–60s while the worker runs; offline after 120s. Run connectors/heartbeat.sh on the compute host. No background process is installed.
+Never expose keys in source/logs. Revoke if lost. Do not use service keys to access owner routes.
+
+## Known limitations
+TikTok, Instagram, Facebook remain manual. No approved platform credentials are configured here. No AI provider, full social analytics, automatic workflow execution, upload progress, multi-account publishing, or backup archive service. R2 binding is still opt-in and billing is unchanged. Frontend tests use mock DOM/API, not real browser. Verify production separately.
+
+Official YouTube Data API:
+https://developers.google.com/youtube/v3/docs/channels/list
+https://developers.google.com/youtube/v3/docs/videos/list

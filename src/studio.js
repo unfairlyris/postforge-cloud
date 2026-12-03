@@ -1,0 +1,69 @@
+// Owner-only workspace extensions. Small bounded records use the existing settings table.
+const kinds={idea:200,template:100,metadata:1000,rule:50,worker:30,key:30};
+const safe=(v,n=200)=>typeof v==='string'?v.trim().slice(0,n):'';
+const parse=v=>{try{return JSON.parse(v)}catch{return null}};
+const keyOK=v=>typeof v==='string'&&/^[a-zA-Z0-9_-]{1,80}$/.test(v);
+const prefix='studio:';
+const list=async(e,x,kind)=> (await x.all(e,"SELECT key,value FROM settings WHERE key LIKE ? ORDER BY key LIMIT ?",prefix+kind+':%',kinds[kind])).map(r=>({...parse(r.value),id:r.key.split(':').pop()})).filter(r=>r.id);
+const put=(e,x,k,v)=>x.run(e,"INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",k,JSON.stringify(v));
+const get=async(e,x,k)=>parse((await x.one(e,"SELECT value FROM settings WHERE key=?",k))?.value);
+const num=(v,low,high)=>typeof v==='number'&&Number.isFinite(v)?Math.max(low,Math.min(high,v)):null;
+const metric=v=>v==null?null:String(v);
+export function ruleMatches(rule,m,meta){return m.state==='approved'&&(!rule.tag||String(meta?.tags||'').toLowerCase().split(/[,;]+/).map(s=>s.trim()).includes(rule.tag.toLowerCase()))&&(!rule.minScore||(meta?.score!=null&&meta.score>=rule.minScore));}
+export async function studio(req,e,x){
+ const u=new URL(req.url),p=u.pathname,method=req.method;
+ if(p==='/api/studio'&&method==='GET'){
+  const [ideas,templates,metadata,rules,workers,keys,prefs,yt,counts]=await Promise.all([...['idea','template','metadata','rule','worker','key'].map(k=>list(e,x,k)),get(e,x,prefix+'prefs'),get(e,x,prefix+'youtube'),x.all(e,"SELECT platform,state,COUNT(*) AS total FROM posts GROUP BY platform,state")]);
+  return {ideas,templates,metadata,rules,workers,keys:keys.map(({id,label,created})=>({id,label,created})),prefs:prefs||{cleanup:false,timezone:'Asia/Jakarta',dailyTarget:3},youtube:yt,counts,storage:!!e.MEDIA,version:'0.2.0'};
+ }
+ if(p==='/api/studio/history'&&method==='GET'){
+  const page=Math.max(0,Math.min(10000,Number.parseInt(u.searchParams.get('page')||'0',10)||0)),limit=50;
+  return {page,limit,posts:await x.all(e,"SELECT id,media_id,platform,title,caption,privacy,due,state,remote_id,offset,error,updated,attempts,next_try FROM posts ORDER BY updated DESC,id LIMIT ? OFFSET ?",limit,page*limit),media:await x.all(e,"SELECT id,name,size,state,created,source FROM media ORDER BY created DESC,id LIMIT ? OFFSET ?",limit,page*limit),audit:await x.all(e,"SELECT at,action,ref FROM audit ORDER BY id DESC LIMIT ? OFFSET ?",limit,page*limit)};
+ }
+ if(p==='/api/studio/youtube'&&method==='POST'){
+  const token=await x.accessToken(e);const api=async(path)=>{const r=await fetch('https://www.googleapis.com/youtube/v3/'+path,{headers:{Authorization:'Bearer '+token},redirect:'error'});if(!r.ok)throw x.error('YouTube API menolak permintaan ('+r.status+'). Periksa koneksi dan izin.',502);return r.json()};
+  const c=await api('channels?part=snippet,statistics&mine=true');const channel=c.items?.[0];if(!channel)throw x.error('Channel YouTube tidak ditemukan.',404);
+  const ids=await x.all(e,"SELECT DISTINCT remote_id FROM posts WHERE platform='youtube' AND remote_id IS NOT NULL ORDER BY updated DESC LIMIT 50");
+  const videos=ids.length?(await api('videos?part=snippet,statistics,status&id='+encodeURIComponent(ids.map(v=>v.remote_id).join(',')))).items||[]:[];
+  const snapshot={at:x.now(),channel:{id:channel.id,title:channel.snippet?.title,subscribers:metric(channel.statistics?.subscriberCount),views:metric(channel.statistics?.viewCount)},videos:videos.map(v=>({id:v.id,title:v.snippet?.title,privacy:v.status?.privacyStatus,views:metric(v.statistics?.viewCount),likes:metric(v.statistics?.likeCount),comments:metric(v.statistics?.commentCount)}))};
+  await put(e,x,prefix+'youtube',snapshot);return snapshot;
+ }
+ if(p!=='/api/studio' || method!=='POST')throw x.error('Not found.',404);
+ const d=await x.body(req);
+ if(d.kind==='prefs'){
+  if(d.action!=='save'||typeof d.cleanup!=='boolean'||!Number.isInteger(d.dailyTarget)||d.dailyTarget<1||d.dailyTarget>100)throw x.error('Pengaturan tidak valid.');
+  const timezone=safe(d.timezone,80);try{new Intl.DateTimeFormat('id-ID',{timeZone:timezone})}catch{throw x.error('Zona waktu tidak valid.')}
+  await put(e,x,prefix+'prefs',{cleanup:d.cleanup,timezone,dailyTarget:d.dailyTarget});
+  await x.run(e,"INSERT INTO settings(key,value) VALUES('cleanup',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",d.cleanup?'1':'0');
+  return {ok:true};
+ }
+ if(!['idea','template','metadata','rule','key'].includes(d.kind))throw x.error('Jenis record invalid.');
+ const id=d.id||x.id();if(!keyOK(id))throw x.error('ID invalid.');const k=prefix+d.kind+':'+id;
+ if(d.action==='delete'){await x.run(e,'DELETE FROM settings WHERE key=?',k);return {ok:true}}
+ if(d.action!=='save')throw x.error('Tindakan invalid.');
+ const old=await get(e,x,k);if(!old&&(await list(e,x,d.kind)).length>=kinds[d.kind])throw x.error('Batas record tercapai.',409);
+ let v;
+ if(d.kind==='idea'){v={title:safe(d.title,100),notes:safe(d.notes,4000),updated:x.now()};if(!v.title)throw x.error('Judul wajib.')}
+ if(d.kind==='template'){v={title:safe(d.title,100),caption:safe(d.caption,4500),updated:x.now()};if(!v.title||!v.caption)throw x.error('Nama dan caption wajib.')}
+ if(d.kind==='metadata'){if(!d.id||!await x.one(e,"SELECT id FROM media WHERE id=? AND state!='deleted'",id))throw x.error('Media tidak tersedia.',404);v={tags:safe(d.tags,300),source:safe(d.source,500),transcript:safe(d.transcript,6000),score:num(d.score,0,100),duration:num(d.duration,0,86400),updated:x.now()};}
+ if(d.kind==='rule'){v={title:safe(d.title,100),tag:safe(d.tag,80),minScore:num(d.minScore,0,100)||0,updated:x.now()};if(!v.title)throw x.error('Nama rule wajib.')}
+ if(d.kind==='key'){if(old)throw x.error('Buat key baru untuk rotasi.');const token='pf_'+x.random();v={label:safe(d.label,100)||'External client',digest:x.b64(await x.sha(token)),created:x.now()};await put(e,x,k,v);return {id,token};}
+ await put(e,x,k,v);return {id,ok:true};
+}
+export async function heartbeat(req,e,x){
+ const d=await x.body(req);if(!keyOK(d.id))throw x.error('Worker ID invalid.');
+ const k=prefix+'worker:'+d.id;if(!await get(e,x,k)&&(await list(e,x,'worker')).length>=kinds.worker)throw x.error('Batas worker tercapai.',409);
+ await put(e,x,k,{name:safe(d.name,100)||d.id,status:safe(d.status,60),job:safe(d.job,120),progress:num(d.progress,0,100),at:x.now()});return {ok:true};
+}
+export async function external(req,e,x){
+ const u=new URL(req.url),h=req.headers.get('authorization')||'';
+ if(req.method!=='GET'||!/^Bearer pf_[A-Za-z0-9_-]{43}$/.test(h))throw x.error('API access denied.',401);
+ const digest=x.b64(await x.sha(h.slice(7)));let ok=false;
+ for(const k of await list(e,x,'key'))if(await x.equal(k.digest,digest))ok=true;
+ if(!ok)throw x.error('API access denied.',401);
+ const page=Math.max(0,Math.min(10000,parseInt(u.searchParams.get('page')||'0',10)||0));
+ if(u.pathname==='/api/v1/status')return {storage:!!e.MEDIA,paused:(await x.one(e,"SELECT value FROM settings WHERE key='paused'"))?.value!=='0'};
+ if(u.pathname==='/api/v1/media')return {page,items:await x.all(e,"SELECT id,name,size,state,created FROM media ORDER BY created DESC,id LIMIT 50 OFFSET ?",page*50)};
+ if(u.pathname==='/api/v1/posts')return {page,items:await x.all(e,"SELECT id,media_id,platform,title,privacy,due,state,remote_id,error FROM posts ORDER BY updated DESC,id LIMIT 50 OFFSET ?",page*50)};
+ throw x.error('Not found.',404);
+}

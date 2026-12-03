@@ -1,4 +1,6 @@
-# PostForge Cloud / 0.1.1
+# PostForge Cloud / 0.2.0
+
+**Studio extension:** see [STUDIO-API.md](docs/STUDIO-API.md) for current capabilities, read-only API keys, worker heartbeat, YouTube statistics and known limitations. Automatic cleanup now defaults OFF unless enabled by the owner. Legacy setup instructions below remain relevant.
 
 Private single-owner studio. Cloud migration of PostForge v8.1: keeps the original icon and workflow (media, review, scheduled posts, publishing), replaces local Python/SQLite/DPAPI with Workers/D1/AES-GCM. The public legal site remains at https://unfairlyris.github.io/postforge/. The private UI is an interim functional workspace, not the final visual direction.
 
