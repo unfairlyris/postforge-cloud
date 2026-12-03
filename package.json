@@ -1,13 +1,13 @@
 {
   "name": "postforge-cloud",
-  "version": "0.5.5",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "test": "node --test tests/*.test.mjs",
-    "check": "node --check src/index.js && node --check src/drafts.js && node --check public/app.js && node --check src/studio.js && node --check src/operations.js && node --check src/center.js && node --check src/publishing.js && node --check src/meta.js && node --check src/tiktok.js && node --check src/monitor.js && node --check src/library.js && node --check src/cloud-drafts.js && node --check src/presets.js && node --check src/uploads.js && node --check src/assets.js"
+    "check": "node --check src/index.js && node --check src/drafts.js && node --check public/app.js && node --check src/studio.js && node --check src/operations.js && node --check src/center.js && node --check src/publishing.js && node --check src/meta.js && node --check src/tiktok.js && node --check src/monitor.js && node --check src/library.js && node --check src/cloud-drafts.js && node --check src/presets.js && node --check src/uploads.js && node --check src/assets.js && node --check src/planner.js"
   },
   "devDependencies": {
     "wrangler": "^4.0.0"

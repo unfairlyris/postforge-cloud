@@ -10,7 +10,7 @@ const document={querySelector:s=>({'#app':root,'#modal':modal,'#toast':toast}[s]
 const window={addEventListener:(n,f)=>events[n]=f,scrollTo(){}};
 const fetch=async()=>({ok:true,headers:{get:()=> 'application/json'},json:async()=>({posts:[{id:'p1',state:'scheduled',platform:'youtube',title:'Example',due:Math.floor(Date.now()/1000)}],media:[],audit:[]})});
 const click=(dataset,type='button',form=null)=>events.click({target:{closest:()=>({dataset,type,form,disabled:false})}});
-vm.runInNewContext(source,{document,window,location,fetch,setInterval:()=>0,setTimeout:()=>0,clearTimeout:()=>{}});
+vm.runInNewContext(source,{document,window,location,fetch,URLSearchParams,setInterval:()=>0,setTimeout:()=>0,clearTimeout:()=>{}});
 await new Promise(resolve=>setImmediate(resolve));
 for(const page of ['dashboard','compose','calendar','content','analytics','automation','settings','queue','ideas','templates','workers','integrations','health','ai','backup','notifications','jobs']){
  await click({go:page});events.hashchange();

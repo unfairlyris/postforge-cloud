@@ -448,3 +448,27 @@ test('asset sidecars and recycle bin: owner guards, restore, active-job protecti
  assert.equal(db.prepare("SELECT COUNT(*) n FROM settings WHERE key='studio:asset:asset1'").get().n,0);
  assert.equal((await trash('asset1','restore')).status,404);
 });
+
+test('planner period query includes old posts outside global snapshot, filters and bounded range',async()=>{
+ const {e,db}=setup(),now=Math.floor(Date.now()/1000),path='/api/studio/planner';
+ db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES(?,?,?,?,?,?)").run('planner-media','clip.mp4',100,'approved',now,'worker');
+ const insert=db.prepare("INSERT INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated) VALUES(?,?,?,?,?,?,?,?,?)");
+ const add=(id,p,due,state,title)=>insert.run(id,'planner-media',p,title,'caption','private',due,state,now);
+ const from=now-90*86400,to=from+86400;
+ add('calendar-old','instagram',from,'manual','Old highlight');
+ add('calendar-end','facebook',to,'published','Excluded boundary');
+ add('calendar-draft','youtube',from+60,'draft','Draft');
+ for(let i=0;i<510;i++)add('later-'+i,'tiktok',now+i,'cancelled','Later');
+ const get=(extra='',env=e)=>call(env,path+'?from='+from+'&to='+to+extra);
+ assert.equal((await call(e,path+'?from='+from+'&to='+to,{auth:null})).status,401);
+ assert.equal((await call(e,path+'?from='+from+'&to='+(from+44*86400))).status,400);
+ assert.equal((await get('&status=invalid')).status,400);
+ let v=await(await get()).json();assert.equal(v.total,1);assert.equal(v.rows[0].id,'calendar-old');assert.equal(v.rows[0].session,undefined);assert.equal(v.truncated,false);
+ assert.equal((await(await get('&platform=youtube')).json()).total,0);
+ assert.equal((await(await get('&status=manual&q=HIGHLIGHT')).json()).total,1);
+ assert.equal((await(await get('&q=unknown')).json()).total,0);
+ for(let i=0;i<501;i++)add('extra-'+i,'facebook',from+120,'cancelled','Bulk');
+ // Use distinct media for active entries because each media/platform has a uniqueness guard.
+ for(let i=0;i<501;i++){const id='planner-m'+i;db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES(?,?,?,?,?,?)").run(id,'clip.mp4',100,'approved',now,'worker');insert.run('active-'+i,id,'facebook','Bulk','caption','private',from+120,'published',now)}
+ v=await(await get()).json();assert.equal(v.total,502);assert.equal(v.rows.length,500);assert.equal(v.truncated,true);
+});

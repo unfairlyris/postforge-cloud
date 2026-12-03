@@ -61,6 +61,8 @@ Visual: weekly/monthly/day and queue views, platform filters, empty slot markers
 Function: explicit IANA timezone (WIB default), recurring slots per account, daily cap/min spacing, deterministic next slot, CSV preview/validation/import, missed schedule and bulk reschedule. Distinguish target time from actual provider publication.
 Acceptance: UTC conversion tested; same input in different browser timezone yields same target; conflicts and limits enforced server side atomically; no schedule on disabled account; CSV invalid rows reported.
 
+Implementation slice 05A (0.6.0): full-width month grid (42 cells), week columns, daily agenda, date navigation and per-day create action; searchable platform/status filters; owner-only bounded database period query instead of latest-500 global snapshot; explicit 500-result truncation; actual post state and account/evidence detail; preserve guarded date drag/drop and keyboard/button alternatives. Browser-local timezone explicitly shown; WIB/IANA policy, hourly slots, unscheduled drag/drop, recurring schedules, conflicts, CSV and missed-job recovery follow in 05B–05F. R2 remains opt-in. No schema migration or new billing.
+
 ## Batch 06 — OpenShorts and workflow engine (0.8)
 Visual: worker dashboard with transfer/job states, progress from real bytes, execution history, rule condition editor with preview.
 Function: Windows-friendly agent, explicit watched folder, recursive opt-in, ffprobe and sidecar sync, receipt verification, persistent retries/backoff, worker-scoped tokens, heartbeats while uploading, configurable limits. Workflow trigger/condition/action records, dry run, deterministic priority, execution history and manual approval; never silently auto-publish.

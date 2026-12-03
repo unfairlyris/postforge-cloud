@@ -115,3 +115,5 @@ Batch 04D: reusable publishing presets and hashtag sets, literal variables, prev
 Batch 04E: resumable multipart browser upload manager, multi-file drag/drop, media-to-collection and composer drag/drop. R2 remains private; files require review. See API docs for session expiry and recovery.
 
 Batch 04F: asset sidecars, variant metadata, recycle bin, attachment and bulk collection drag/drop, and explicit expired upload maintenance. R2 remains disabled by default.
+
+Batch 05A: database-backed month/week/day Content Planner with filtering and guarded date drag/drop. R2 configuration unchanged.

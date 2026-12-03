@@ -21,6 +21,7 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
    else if(p==='/api/studio/uploads/start'){const d=route.request().postDataJSON(),id='upload-'+transfers.size;transfers.set(id,{id,size:d.size,offset:0,state:'uploading'});data=transfers.get(id)}
    else if(p==='/api/studio/uploads/part'){const id=u.searchParams.get('id'),v=transfers.get(id);v.offset=route.request().postDataBuffer().length;data=v}
    else if(p==='/api/studio/uploads/complete'){const d=route.request().postDataJSON(),v=transfers.get(d.id);v.state='review';data=v}
+   else if(p==='/api/studio/planner'){const from=Number(u.searchParams.get('from')),to=Number(u.searchParams.get('to')),platform=u.searchParams.get('platform'),status=u.searchParams.get('status'),q=u.searchParams.get('q')||'';const rows=[post,ig,tt].filter(p=>p.due>=from&&p.due<to&&(platform==='all'||p.platform===platform)&&(status==='all'||p.state===status)&&p.title.toLowerCase().includes(q.toLowerCase()));data={from,to,total:rows.length,rows,truncated:false}}
    else if(p==='/api/studio/assets/trash')data={rows:[]};
    else if(p==='/api/studio/assets'){if(route.request().method()==='POST'){const d=route.request().postDataJSON();sidecars.set(d.id,{...(sidecars.get(d.id)||{}),...d,...(d.subtitle?{subtitleName:d.subtitle.name}:{})});data={ok:true}}else data={asset:sidecars.get(u.searchParams.get('id'))||{},variants:[]}}
    else if(p==='/api/studio/library/assign'){const d=route.request().postDataJSON();assignments.push(d);data={results:d.ids.map(id=>({id,ok:true}))}}
@@ -166,6 +167,22 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  await page.locator('dialog [data-close]').first().click();
  await page.locator('[data-ext=asset-trash]').click();await page.getByText('Recycle bin kosong.',{exact:true}).waitFor();
  await page.locator('dialog [data-close]').first().click();
+
+ await page.locator('.sidebar [data-go=calendar]').click();
+ await page.locator('.planner-grid').waitFor();
+ assert.equal(await page.locator('.planner-cell').count(),42);
+ await page.locator('[data-ext=planner-mode][data-value=week]').click();
+ await page.locator('.planner-week').waitFor();assert.equal(await page.locator('.planner-cell').count(),7);
+ await page.locator('[data-ext=planner-mode][data-value=day]').click();
+ await page.locator('.planner-day').waitFor();assert.equal(await page.locator('.planner-day .planner-event').count(),3);
+ await page.locator('#plannerfilters select[name=platform]').selectOption('instagram');
+ await page.locator('#plannerfilters button[type=submit]').click();
+ await page.waitForFunction(()=>document.querySelectorAll('.planner-day .planner-event').length===1);
+ await page.locator('.planner-day [data-post=p2]').click();await page.getByRole('heading',{name:'Detail post',exact:true}).waitFor();await page.locator('dialog [data-close]').first().click();
+ await page.locator('[data-month="1"]').click();await page.locator('.planner-day').waitFor();assert.equal(await page.locator('.planner-day .planner-event').count(),0);
+ await page.locator('[data-today]').click();await page.waitForFunction(()=>document.querySelectorAll('.planner-day .planner-event').length===1);
+ await page.locator('[data-ext=planner-mode][data-value=month]').click();await page.locator('.planner-grid').waitFor();
+ await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2),'mobile planner overflow');
  await page.setViewportSize({width:390,height:844});await page.locator('.sidebar [data-go=dashboard]').click();await page.getByRole('heading',{name:'Command Center',exact:true}).waitFor();assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2),'mobile dashboard overflow');
  assert.deepEqual(errors,[]);
  }finally{await browser.close()}
