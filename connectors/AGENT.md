@@ -1,4 +1,4 @@
-# OpenShorts Windows Agent (0.7.1)
+# OpenShorts Windows Agent (0.7.8)
 
 Discovery and inventory by default; optional multipart ingest is available only when explicitly enabled in BOTH enrollment and local config. No scheduling or publication. The legacy watcher remains unchanged.
 

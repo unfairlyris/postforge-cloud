@@ -193,3 +193,6 @@ No new HTTP endpoint or permission. Existing heartbeat transfer_review count is 
 
 
 0.7.32: opt-in ENABLE_YOUTUBE_CAPTIONS=1 gates GET /api/studio/job/subtitle?id=POST and POST {id,action:'deliver'|'check',language,confirm:true}. Published verified YouTube video with stored SRT/VTT, pinned channel and authorized scope required. Durable per-post intent (500 record cap), one explicit insert; repeat returns record, check lists matching track and records acknowledged/found_unverified, never resends. Captions insert costs 400 units and list 50 units per official API. Enabled feature holds automatic media cleanup until acknowledged. No Meta/TikTok delivery or automatic publishing.
+
+
+0.7.35: workflow node kinds `filename` (nonempty substring <=80 chars, case insensitive), `duration` (maximum seconds, >0 <=86400), `orientation` (`portrait`, `landscape`, `square`). Technical conditions read existing Asset Inspector fields; missing values false. Scoped snapshot/commit guard covers technical fields for workflows using these conditions only; pre-existing queue/approval snapshots remain compatible. No publish actions.

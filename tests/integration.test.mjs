@@ -1018,3 +1018,45 @@ test('gated YouTube subtitle delivery: explicit scope, pinned video, durable int
  assert.equal(db.prepare('SELECT state FROM posts WHERE id=?').get(id).state,'published');
  }
 });
+
+
+test('workflow technical conditions: validated filename, duration, orientation, missing metadata and stale approval',async()=>{
+ const {e,db}=setup(),now=Math.floor(Date.now()/1000),path='/api/studio/workflows';
+ for(const id of ['tech-a','tech-b','tech-c'])db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES(?,?,?,?,?,?)").run(id,'CLIP-'+id+'.mp4',100,'approved',now,'browser');
+ const asset=(id,v)=>db.prepare("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run('studio:asset:'+id,JSON.stringify(v));
+ asset('tech-a',{width:1080,height:1920,duration:45,subtitle:{content:'not in snapshot'}});
+ asset('tech-b',{width:1920,height:1080,duration:45});
+ const nodes=[{id:'file',kind:'filename',value:'CLIP'},{id:'length',kind:'duration',value:60},{id:'shape',kind:'orientation',value:'portrait'},{id:'draft',kind:'draft',platform:'instagram',caption:'Test'}];
+ const w={name:'Technical',trigger:'manual',enabled:true,nodes};
+ const post=(suffix,data)=>call(e,path+suffix,{method:'POST',data});
+ for(const node of [{id:'length',kind:'duration',value:0},{id:'shape',kind:'orientation',value:'other'},{id:'file',kind:'filename',value:' '}])assert.equal((await post('/validate',{workflow:{...w,nodes:nodes.map(n=>n.id===node.id?node:n)}})).status,400);
+ assert.equal((await post('',{action:'save',id:'tech',revision:0,confirm:true,workflow:w})).status,200);
+ for(const [id,expected] of [['tech-a','would_create'],['tech-b','filtered'],['tech-c','filtered']]){
+  const r=await post('/run',{id:'tech',dryRun:true,mediaId:id});assert.equal(r.status,200);assert.equal((await r.json()).results[0].status,expected);
+ }
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,0);
+ const live=await post('/run',{id:'tech',dryRun:false,confirm:true,mediaId:'tech-a'});assert.equal(live.status,200);assert.equal((await live.json()).created,1);
+ assert.equal(db.prepare('SELECT privacy FROM posts').get().privacy,'private');
+ assert.equal((await post('/run',{id:'tech',dryRun:false,confirm:true,mediaId:'tech-b'})).status,200);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,1);
+ // Pending approvals bind only the technical projection, not private sidecar contents.
+ db.exec(readFileSync(new URL('../migrations/0003_workflow_approvals.sql',import.meta.url),'utf8'));
+ db.exec(readFileSync(new URL('../migrations/0004_workflow_jobs.sql',import.meta.url),'utf8'));
+ asset('tech-b',{width:1080,height:1920,duration:45,subtitle:{content:'not in snapshot'}});
+ assert.equal((await post('',{action:'save',id:'tech-approval',revision:0,confirm:true,workflow:{...w,requireApproval:true}})).status,200);
+ const requested=await post('/run',{id:'tech-approval',dryRun:false,confirm:true,mediaId:'tech-b'});assert.equal(requested.status,200);
+ const approval=(await requested.json()).approval;
+ const snapshot=db.prepare('SELECT media_json FROM workflow_approvals WHERE id=?').get(approval.id).media_json;
+ assert.ok(!snapshot.includes('not in snapshot'));assert.deepEqual(JSON.parse(JSON.parse(snapshot)[5]),[1080,1920,45]);
+ asset('tech-b',{width:1080,height:1920,duration:90});
+ assert.equal((await post('/approvals',{id:approval.id,action:'approve',confirm:true})).status,409);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,1);
+ asset('tech-c',{width:1080,height:1920,duration:45});
+ const queued=await post('/jobs',{action:'enqueue',id:'tech-job',workflowId:'tech',revision:1,mediaId:'tech-c',confirm:true});assert.equal(queued.status,200);
+ asset('tech-c',{width:1920,height:1080,duration:45});
+ db.prepare("UPDATE settings SET value='0' WHERE key='paused'").run();
+ const x={now:()=>now+10,id:()=>crypto.randomUUID(),one:(e,q,...a)=>e.DB.prepare(q).bind(...a).first(),all:async(e,q,...a)=>(await e.DB.prepare(q).bind(...a).all()).results,run:(e,q,...a)=>e.DB.prepare(q).bind(...a).run(),error:(message,status=400)=>Object.assign(Error(message),{status})};
+ await workflowJobTick(e,x);
+ assert.equal(db.prepare("SELECT error FROM workflow_jobs WHERE id='tech-job'").get().error,'snapshot_changed');
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,1);
+});

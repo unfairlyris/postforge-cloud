@@ -7,13 +7,10 @@ set -euo pipefail
 file=$1
 name=$(basename "$file" | tr -c 'a-zA-Z0-9._-' '_' | sed 's/_$//')
 sha=$(sha256sum "$file" | cut -d' ' -f1)
-extra=()
-if [[ -n ${CF_ACCESS_CLIENT_ID:-} && -n ${CF_ACCESS_CLIENT_SECRET:-} ]]; then
-  extra=(-H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET")
-fi
-# No redirect following: never forward credentials to another host.
-curl --silent --show-error --fail-with-body --max-time 300 \
-  -H "Authorization: Bearer $POSTFORGE_WORKER_TOKEN" "${extra[@]}" \
+source "$(dirname "${BASH_SOURCE[0]}")/curl-auth.sh"
+auth_config=$(pf_auth_config)
+# No redirect following; ignore user curlrc.
+printf '%s\n' "$auth_config" | curl -q --config - --silent --show-error --fail-with-body --max-time 300 \
   -H 'Content-Type: application/octet-stream' -H "X-Filename: $name" -H "X-Upload-Id: $sha" \
   --data-binary "@$file" "${POSTFORGE_API_URL%/}/api/v1/worker/upload"
 echo

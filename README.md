@@ -1,4 +1,4 @@
-# PostForge Cloud / 0.5.0
+# PostForge Cloud / 0.7.35
 
 **Studio extension:** see [STUDIO-API.md](docs/STUDIO-API.md) for current capabilities, read-only API keys, worker heartbeat, YouTube statistics and known limitations. Automatic cleanup defaults OFF unless enabled by the owner. v0.3.0 adds bulk operations, draft-generating rules, drag-and-drop planner, optional AI Studio and YouTube Analytics, metadata backup/limited restore, dark theme, and an optional folder watcher. Legacy setup instructions below remain relevant.
 
@@ -75,7 +75,7 @@ Run twice, keep the generated values privately; losing the encryption key makes 
 5. Only after these tests use real content. Verify CPU limits on Workers Free. If cron CPU exceeds Free limit, do not upgrade automatically; adjust chunk size or revisit architecture. `npx wrangler tail` for logs; no secrets logged by this app.
 
 ## 6 — OpenShorts connector (manual invocation, portable)
-Copy `connectors/send-clip.sh` to OpenShorts. Export the following as secrets in the compute environment: `POSTFORGE_API_URL` (origin only), `POSTFORGE_WORKER_TOKEN`, `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` (if Access Service Auth enabled). No public Codespace port required.
+Copy `connectors/send-clip.sh` and `connectors/curl-auth.sh` together into the same OpenShorts folder. If using `heartbeat.sh`, keep it alongside the same helper. The helper sends auth headers through curl stdin configuration, not command arguments. Export the following as secrets in the compute environment: `POSTFORGE_API_URL` (origin only), `POSTFORGE_WORKER_TOKEN`, `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` (if Access Service Auth enabled). No public Codespace port required.
 
 ```bash
 bash send-clip.sh /path/to/clip.mp4

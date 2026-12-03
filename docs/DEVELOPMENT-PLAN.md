@@ -196,3 +196,6 @@ Agent retry and diagnostics hardening: jitter and bounded Retry-After, redacted 
 
 
 05R.7b (0.7.34): label the effective workspace zone, explicit confirmation before changing it, strict browser-local composer DST conversion for shared and per-platform schedules, planner-to-composer conversion rejects ambiguous browser local times. Browser regression covers DST and changing workspace zone. Existing UTC posts unchanged.
+
+
+06I.4a (0.7.35): extend the existing Workflow Builder with filename substring (case-insensitive), maximum duration in seconds and orientation (portrait/landscape/square). Missing technical values take the false path. Technical-only snapshot includes width/height/duration and atomic write guard when those nodes are used, preserving exact legacy snapshots for all other workflows. No new page, migration, provider call or R2 change. Added integration, browser and legacy connector regression tests; CI required. Legacy connectors pass curl authentication through stdin config, reject control characters, disable curlrc; no endpoint change. Execution retention, event outbox, generic actions, approval expiry and real production acceptance remain open.
