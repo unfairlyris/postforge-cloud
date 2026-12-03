@@ -109,3 +109,6 @@ Agent retry and diagnostics hardening: jitter and bounded Retry-After, redacted 
 
 
 06G.3a (0.7.5): continuous bounded discovery traversal advances across scans and roots, depth cap 32, wraps on exhaustion; aggregate confirmed-byte heartbeat with optional backward-compatible validated schema and existing agent card display, no duplicate upload panel. Missing files excluded from transfer counts. Added Python/backend/browser regression. 06G.2a checks all succeeded at 14b1301de67157884e8ecf7b9531fc18122219c2; new SHA requires recheck. Persistent restart cursor, completion marker and real Windows/R2 acceptance remain pending.
+
+
+06I.0 / 06J.0 (0.7.6): pull forward immutable execution evidence before graph editor work: linear workflow draft creation and per-result outcome/definition snapshot now stored in the same D1 batch, using changes() immediately after each guarded insert. Historic pending records explicitly unknown (not inferred from current posts). Existing history dialog gains 20-record pagination within current 100-run cap, without new dashboard. Tests assert evidence survives deletion of post/workflow, legacy warning, pagination. Still not durable DAG/event queue, approvals, failed-transaction history, cancel/retry, or full execution inspector. No migration or paid services.

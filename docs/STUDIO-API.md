@@ -118,3 +118,6 @@ No new HTTP endpoint or permission. Existing heartbeat transfer_review count is 
 
 
 0.7.5: optional heartbeat progress {active,confirmedBytes,totalBytes}; validated integer counts and bounded byte relationships, only these fields persisted. Report is active lease snapshot of acknowledged offsets, not upload speed or queued bytes. Omitted by older agents; UI does not invent data.
+
+
+0.7.6: GET /api/studio/workflows/history?offset=0|20|40|60|80 returns {rows,offset,hasMore}, capped at latest 100 runs. New runs include evidence:'atomic', created, definition:{trigger,nodes}, and committed per-media outcomes; older pending results become unknown_legacy with evidence:'legacy' instead of reconstructing success from current posts. No new endpoint or publishing capability.

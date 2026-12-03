@@ -622,7 +622,16 @@ test('workflow validation, dry run, filtered media, private draft, dedup, histor
  const run=await(await post('/run',{id:'flow1',dryRun:false,confirm:true})).json();assert.equal(run.created,1);
  assert.equal(db.prepare('SELECT state FROM posts').get().state,'draft');assert.equal(db.prepare('SELECT privacy FROM posts').get().privacy,'private');
  const again=await(await post('/run',{id:'flow1',dryRun:false,confirm:true,mediaId:'wf-m1'})).json();assert.equal(again.created,0);
- const history=await(await call(e,path+'/history')).json();assert.equal(history.rows.length,2);assert.ok(history.rows.some(r=>r.results.some(v=>v.status==='created')));
+ const history=await(await call(e,path+'/history')).json();assert.equal(history.rows.length,2);const saved=history.rows.find(r=>r.id===run.id);assert.equal(saved.evidence,'atomic');assert.equal(saved.created,1);assert.equal(saved.definition.nodes[1].platform,'instagram');assert.ok(saved.results.some(v=>v.status==='created'));
  assert.equal((await post('',{action:'delete',id:'flow1',revision:1,confirm:true})).status,200);
  assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,1);
+ db.prepare('DELETE FROM posts').run();
+ const after=(await(await call(e,path+'/history')).json()).rows.find(r=>r.id===run.id);assert.deepEqual(after,saved);
+ const old={id:'old-run',workflowId:'old',name:'Legacy',revision:1,at:now-1,automatic:false,results:[{mediaId:'wf-m1',name:'legacy',steps:[],status:'pending',postId:'missing'}]};
+ db.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run('studio:workflow-run:old-run',JSON.stringify(old));
+ const legacy=(await(await call(e,path+'/history')).json()).rows.find(r=>r.id==='old-run');assert.equal(legacy.evidence,'legacy');assert.equal(legacy.results[0].status,'unknown_legacy');
+ assert.equal((await call(e,path+'/history?offset=1')).status,400);
+ for(let i=0;i<22;i++)db.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run('studio:workflow-run:page-'+i,JSON.stringify({...old,id:'page-'+i,at:now-2-i}));
+ const first=await(await call(e,path+'/history')).json();assert.equal(first.rows.length,20);assert.equal(first.hasMore,true);
+ const second=await(await call(e,path+'/history?offset=20')).json();assert.equal(second.rows.length,5);assert.equal(second.hasMore,false);assert.ok(second.rows.every(r=>!first.rows.some(q=>q.id===r.id)));
 });

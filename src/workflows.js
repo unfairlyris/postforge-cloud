@@ -39,17 +39,19 @@ async function execute(e,x,id,row,dry,mediaId=null,automatic=false){
   const item={mediaId:m.id,name:m.name,steps,status:!pass?'filtered':existing?'duplicate':dry?'would_create':'pending'};
   results.push(item);if(!pass||existing||dry)continue;
   const postId=x.id();item.postId=postId;
-  stmts.push({item,stmt:e.DB.prepare("INSERT OR IGNORE INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated,made_for_kids) SELECT ?,?,?,?,?,'private',?,'draft',?,0 WHERE EXISTS(SELECT 1 FROM media WHERE id=? AND state='approved' AND size=? AND source=? AND (SELECT value FROM settings WHERE key='studio:metadata:'||media.id) IS ?) AND NOT EXISTS(SELECT 1 FROM posts WHERE media_id=? AND platform=?) AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)").bind(postId,m.id,action.platform,m.name.replace(/\.[^.]+$/,'').slice(0,100)||'Untitled clip',action.caption,time,time,m.id,m.size,m.source,m.metadata,m.id,action.platform,key,row.value)});
+  stmts.push({item,index:results.length-1,stmt:e.DB.prepare("INSERT OR IGNORE INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated,made_for_kids) SELECT ?,?,?,?,?,'private',?,'draft',?,0 WHERE EXISTS(SELECT 1 FROM media WHERE id=? AND state='approved' AND size=? AND source=? AND (SELECT value FROM settings WHERE key='studio:metadata:'||media.id) IS ?) AND NOT EXISTS(SELECT 1 FROM posts WHERE media_id=? AND platform=?) AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)").bind(postId,m.id,action.platform,m.name.replace(/\.[^.]+$/,'').slice(0,100)||'Untitled clip',action.caption,time,time,m.id,m.size,m.source,m.metadata,m.id,action.platform,key,row.value)});
  }
  if(dry)return {dryRun:true,results,created:0};
- // Store run evidence in the same D1 transaction. The per-row status is reconstructed
- // from the generated post ID; no post means skipped due to a concurrent change.
- const run={id:runId,workflowId:id,name:w.name,revision:w.revision,at:time,automatic,results};
- const statements=[...stmts.map(v=>v.stmt),e.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)").bind(history+runId,JSON.stringify(run),key,row.value)];
+ // Record the definition and each actual insert outcome atomically.
+ const run={id:runId,workflowId:id,name:w.name,revision:w.revision,at:time,automatic,evidence:'atomic',definition:{trigger:w.trigger,nodes:w.nodes},created:0,results};
+ const statements=[e.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)").bind(history+runId,JSON.stringify(run),key,row.value)];
+ for(const v of stmts){
+  statements.push(v.stmt,e.DB.prepare("UPDATE settings SET value=json_set(value,?,CASE WHEN changes()=1 THEN 'created' ELSE 'skipped' END,'$.created',json_extract(value,'$.created')+CASE WHEN changes()=1 THEN 1 ELSE 0 END) WHERE key=?").bind('$.results['+v.index+'].status',history+runId));
+ }
  if(!mediaId)statements.push(e.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(cursorKey,rows.length===10?rows.at(-1).id:'',key,row.value));
  statements.push(e.DB.prepare("DELETE FROM settings WHERE key IN (SELECT key FROM settings WHERE key LIKE 'studio:workflow-run:%' ORDER BY CAST(json_extract(value,'$.at') AS INTEGER) DESC,key DESC LIMIT -1 OFFSET 100)").bind());
- const out=await e.DB.batch(statements);if(!out[stmts.length].meta?.changes)throw x.error('Workflow berubah. Muat ulang.',409);
- let created=0;stmts.forEach((v,i)=>{if(out[i].meta?.changes){v.item.status='created';created++}else v.item.status='skipped'});
+ const out=await e.DB.batch(statements);if(!out[0].meta?.changes)throw x.error('Workflow berubah. Muat ulang.',409);
+ let created=0;stmts.forEach((v,i)=>{if(out[1+i*2].meta?.changes){v.item.status='created';created++}else v.item.status='skipped'});
  return {...run,created};
 }
 export async function workflowRoute(req,e,x,u){
@@ -58,9 +60,11 @@ export async function workflowRoute(req,e,x,u){
   const rows=await x.all(e,"SELECT key,value FROM settings WHERE key LIKE 'studio:workflow:%' ORDER BY key LIMIT 30");return {rows:rows.map(r=>({id:r.key.slice(prefix.length),...parse(r.value)}))};
  }
  if(req.method==='GET'&&p==='/api/studio/workflows/history'){
-  const rows=await x.all(e,"SELECT value FROM settings WHERE key LIKE 'studio:workflow-run:%' ORDER BY CAST(json_extract(value,'$.at') AS INTEGER) DESC,key DESC LIMIT 20");
-  const runs=rows.map(r=>parse(r.value)),pending=runs.flatMap(r=>r.results.filter(item=>item.status==='pending')),ids=[...new Set(pending.map(item=>item.postId))],found=new Set();for(let i=0;i<ids.length;i+=50){const chunk=ids.slice(i,i+50);for(const p of await x.all(e,'SELECT id FROM posts WHERE id IN ('+chunk.map(()=>'?').join(',')+')',...chunk))found.add(p.id)}for(const item of pending)item.status=found.has(item.postId)?'created':'skipped_or_removed';
-  return {rows:runs};
+  const offset=Number(u.searchParams.get('offset')||0);if(!Number.isSafeInteger(offset)||offset<0||offset>80||offset%20!==0)throw x.error('History offset invalid.');
+  const rows=await x.all(e,"SELECT value FROM settings WHERE key LIKE 'studio:workflow-run:%' ORDER BY CAST(json_extract(value,'$.at') AS INTEGER) DESC,key DESC LIMIT 21 OFFSET ?",offset);
+  const runs=rows.slice(0,20).map(r=>parse(r.value)),legacy=runs.filter(r=>r.evidence!=='atomic');
+  for(const r of legacy){r.evidence='legacy';for(const item of r.results)if(item.status==='pending')item.status='unknown_legacy';}
+  return {rows:runs,offset,hasMore:rows.length>20};
  }
  if(req.method!=='POST')throw x.error('Not found.',404);
  const d=await x.body(req);if(!valid(d.id))throw x.error('Workflow ID invalid.');
