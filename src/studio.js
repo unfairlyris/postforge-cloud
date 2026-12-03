@@ -15,10 +15,11 @@ export function ruleMatches(rule,m,meta){return m.state==='approved'&&(!rule.tag
 export async function studio(req,e,x){
  const u=new URL(req.url),p=u.pathname,method=req.method;
  if(p==='/api/studio'&&method==='GET'){
-  const [ideas,templates,metadata,rules,workers,keys,prefs,yt,counts,mediaCounts]=await Promise.all([...['idea','template','metadata','rule','worker','key'].map(k=>list(e,x,k)),get(e,x,prefix+'prefs'),get(e,x,prefix+'youtube'),x.all(e,"SELECT platform,state,COUNT(*) AS total FROM posts GROUP BY platform,state"),x.all(e,"SELECT state,COUNT(*) AS total FROM media GROUP BY state")]);
-  return {ideas,templates,metadata,rules,workers,keys:keys.map(({id,label,created})=>({id,label,created})),prefs:prefs||{cleanup:false,timezone:'Asia/Jakarta',dailyTarget:3},youtube:yt,counts,mediaCounts,storage:!!e.MEDIA,aiConfigured:!!(e.OPENAI_API_KEY&&e.OPENAI_MODEL),analyticsConfigured:e.ENABLE_YOUTUBE_ANALYTICS==='1',version:'0.4.0'};
+  const [ideas,templates,metadata,rules,workers,keys,prefs,yt,counts,mediaCounts,account]=await Promise.all([...['idea','template','metadata','rule','worker','key'].map(k=>list(e,x,k)),get(e,x,prefix+'prefs'),get(e,x,prefix+'youtube'),x.all(e,"SELECT platform,state,COUNT(*) AS total FROM posts GROUP BY platform,state"),x.all(e,"SELECT state,COUNT(*) AS total FROM media GROUP BY state"),x.channelBinding(e)]);
+  return {ideas,templates,metadata,rules,workers,keys:keys.map(({id,label,created})=>({id,label,created})),prefs:prefs||{cleanup:false,timezone:'Asia/Jakarta',dailyTarget:3},youtube:yt,account,counts,mediaCounts,storage:!!e.MEDIA,aiConfigured:!!(e.OPENAI_API_KEY&&e.OPENAI_MODEL),analyticsConfigured:e.ENABLE_YOUTUBE_ANALYTICS==='1',version:'0.4.1'};
  }
  if(['/api/studio/center','/api/studio/notifications','/api/studio/jobs'].includes(p))return centerRoute(req,e,x,u);
+ if(p==='/api/studio/account/verify'&&method==='POST'){const {account}=await x.verifiedAccess(e,true);return account;}
  if(p==='/api/studio/ai'&&method==='POST'){
   const d=await x.body(req);if(d.confirm!==true)throw x.error('Konfirmasi pengiriman data ke AI wajib.');
   if(!e.OPENAI_API_KEY||!e.OPENAI_MODEL)throw x.error('AI belum dikonfigurasi pada runtime Worker.',503);

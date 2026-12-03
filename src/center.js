@@ -3,7 +3,7 @@ const JOB_STATES=['scheduled','uploading','processing','review','manual'];
 const parse=s=>{try{return JSON.parse(s)}catch{return null}};
 const idOK=s=>typeof s==='string'&&/^[a-zA-Z0-9:_-]{1,150}$/.test(s);
 const readKey='studio:notification-read';
-const select="p.id,p.media_id,p.platform,p.title,p.caption,p.privacy,p.state,p.due,p.updated,p.error,p.attempts,p.next_try,p.offset,p.remote_id,p.lease,p.made_for_kids,m.name AS media_name,m.size AS media_size";
+const select="p.id,p.media_id,p.platform,p.title,p.caption,p.privacy,p.state,p.due,p.updated,p.error,p.attempts,p.next_try,p.offset,p.remote_id,p.lease,p.made_for_kids,m.name AS media_name,m.size AS media_size,(SELECT value FROM settings WHERE key='studio:remote:'||p.id) AS remoteEvidence";
 export function buildNotifications({events,failures,workers,storage,connected,now,reads}){
  const out=[],push=(id,severity,title,detail,at,target,postId)=>out.push({id,severity,title,detail,at,target,postId,read:reads.has(id)});
  for(const p of failures)push('post:'+p.id+':'+p.updated,'error','Publikasi perlu perhatian',p.title+(p.error?' · '+p.error:''),p.updated,'jobs',p.id);
