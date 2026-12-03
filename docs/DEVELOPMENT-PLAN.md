@@ -118,3 +118,6 @@ Agent retry and diagnostics hardening: jitter and bounded Retry-After, redacted 
 
 
 06H.2a (0.7.8): existing branching editor now renders a scrollable SVG canvas with saved bounded node positions, actual pointer node movement, port-to-node connection, palette drop, keyboard position/selection, zoom/fit and structural/position undo/redo (30 snapshots). Single selected node inspector, not duplicated editing cards; legacy linear mode preserved. Fix browser assertion that expected two nodes after adding a third. No multi-select, lasso, auto-layout, durable event queue, or production browser acceptance. Recheck full CI.
+
+
+03R.1 / 05R.1 (0.7.9): recheck workspace/platform limits atomically when enabling Meta or TikTok manual jobs, excluding self; recurring suggestions respect enabled policy daily cap, target cap and cross-day spacing, with no reservation or writes. Platform-wide non-YouTube caps intentionally conservative (not independent provider account caps). Existing fixed WIB semantics unchanged. Added regression cases for both provider transitions and recurring suggestions. No live provider calls, migration or billing changes.

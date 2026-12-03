@@ -201,6 +201,11 @@ test('Meta OAuth, explicit public opt-in, private R2 upload, verification and am
   assert.equal((await call(e,'/api/schedule',{method:'POST',data:{...schedule(m.id,[platform]),privacy:'public'}})).status,200);
   const p=db.prepare('SELECT * FROM posts').get();assert.equal(p.state,'manual');
   assert.equal((await call(e,'/api/studio/meta/enable',{method:'POST',data:{id:p.id,target,confirm:false}})).status,400);
+  db.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)").run('studio:schedule-policy',JSON.stringify({enabled:true,dailyCap:1,accountCap:1,gapMinutes:30}));
+  db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES(?,?,?,?,?,?)").run('meta-limit','limit.mp4',100,'approved',p.updated,'worker');
+  db.prepare("INSERT INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated) VALUES(?,?,?,?,?,?,?,?,?)").run('meta-limit-post','meta-limit',platform,'Limit','','public',p.due,'manual',p.updated);
+  assert.equal((await call(e,'/api/studio/meta/enable',{method:'POST',data:{id:p.id,target,confirm:true}})).status,409);
+  db.prepare("DELETE FROM posts WHERE id='meta-limit-post'").run();
   assert.equal((await call(e,'/api/studio/meta/enable',{method:'POST',data:{id:p.id,target,confirm:true}})).status,200);
   assert.equal((await call(e,'/api/studio/meta/disconnect',{method:'POST',data:{target,confirm:true}})).status,409);
   assert.equal((await call(e,'/api/draft',{method:'POST',data:{...schedule(m.id,[platform]),id:p.id,privacy:'public',action:'save',mode:'now'}})).status,409);
@@ -237,7 +242,13 @@ test('TikTok Inbox OAuth, capability-only download, inbox vs published, and ambi
  let p=await make(),opt={id:p.id,accountId:'TT_A',confirm:true};
  assert.equal((await call(e,'/api/studio/tiktok/enable',{method:'POST',data:{...opt,confirm:false}})).status,400);
  assert.equal((await call({...e,TIKTOK_VERIFIED_MEDIA_ORIGIN:''},'/api/studio/tiktok/enable',{method:'POST',data:opt})).status,503);
+ db.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)").run('studio:schedule-policy',JSON.stringify({enabled:true,dailyCap:1,accountCap:1,gapMinutes:30}));
+ db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES(?,?,?,?,?,?)").run('tt-limit','limit.mp4',100,'approved',p.updated,'worker');
+ db.prepare("INSERT INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated) VALUES(?,?,?,?,?,?,?,?,?)").run('tt-limit-post','tt-limit','tiktok','Limit','','private',p.due,'manual',p.updated);
+ assert.equal((await call(e,'/api/studio/tiktok/enable',{method:'POST',data:opt})).status,409);
+ db.prepare("DELETE FROM posts WHERE id='tt-limit-post'").run();
  assert.equal((await call(e,'/api/studio/tiktok/enable',{method:'POST',data:opt})).status,200);
+ db.prepare("DELETE FROM settings WHERE key='studio:schedule-policy'").run();
  assert.equal((await call(e,'/api/studio/tiktok/disconnect',{method:'POST',data:{accountId:'TT_A',confirm:true}})).status,409);
  await call(e,'/api/scheduler',{method:'POST',data:{paused:false}});await tick(e);assert.equal(inits,1);
  assert.equal(db.prepare('SELECT state FROM posts WHERE id=?').get(p.id).state,'processing');
@@ -520,6 +531,12 @@ test('recurring WIB templates: revision guard, exceptions, occupied slot and dai
  assert.equal((await get('/next?platform=youtube&accountId=legacy')).slots.length,0);
  v=await get('/next?platform=youtube&accountId=UC_test');assert.ok(v.slots.length);assert.ok(v.slots.every(s=>s.accountId==='UC_test'));
  assert.equal(db.prepare("SELECT COUNT(*) n FROM posts").get().n,3);
+ db.prepare("UPDATE settings SET value=? WHERE key='studio:prefs'").run(JSON.stringify({dailyTarget:100}));
+ db.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)").run('studio:schedule-policy',JSON.stringify({enabled:true,dailyCap:100,accountCap:1,gapMinutes:60}));
+ db.prepare("UPDATE posts SET due=? WHERE id='rec-occupied'").run(start+2*day+510*60);
+ v=await get('/next?platform=instagram');assert.equal(v.policyApplied,true);assert.equal(v.slots[0].due,start+3*day+540*60);
+ db.prepare("UPDATE settings SET value=? WHERE key='studio:schedule-policy'").run(JSON.stringify({enabled:true,dailyCap:100,accountCap:100,gapMinutes:60}));
+ v=await get('/next?platform=instagram');assert.equal(v.slots[0].due,start+3*day+540*60);
  assert.equal((await save({revision:1,slots:[],exceptions:[]})).status,200);
  assert.equal((await get('/next?platform=instagram')).slots.length,0);
 });

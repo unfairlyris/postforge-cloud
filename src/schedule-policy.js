@@ -18,7 +18,13 @@ export function bulkScheduleGuard(due){
  const target="p.platform=posts.platform AND (posts.platform!='youtube' OR "+accountExpr('p')+"="+accountExpr('posts')+")";
  return {sql:"(COALESCE("+policyValue('enabled')+",0)=0 OR ((SELECT COUNT(*) FROM posts p WHERE "+common+" AND p.due>=? AND p.due<?)<"+policyValue('dailyCap')+" AND (SELECT COUNT(*) FROM posts p WHERE "+common+" AND "+target+" AND p.due>=? AND p.due<?)<"+policyValue('accountCap')+" AND NOT EXISTS(SELECT 1 FROM posts p WHERE "+common+" AND "+target+" AND ABS(p.due-?)<MAX(60,"+policyValue('gapMinutes')+"*60))))",args:[day,day+86400,day,day+86400,due]};
 }
-const defaults={enabled:false,dailyCap:3,accountCap:3,gapMinutes:30};
+// Meta/TikTok manual-to-provider transition uses the same conservative platform-wide
+// limits as initial scheduling. Existing manual jobs count, except the job itself.
+export function providerActivationGuard(){
+ const start="(CAST((posts.due+25200)/86400 AS INTEGER)*86400-25200)",common="p.id!=posts.id AND p.state NOT IN ('draft','cancelled')",target="p.platform=posts.platform";
+ return "(COALESCE("+policyValue('enabled')+",0)=0 OR ((SELECT COUNT(*) FROM posts p WHERE "+common+" AND p.due>="+start+" AND p.due<"+start+"+86400)<"+policyValue('dailyCap')+" AND (SELECT COUNT(*) FROM posts p WHERE "+common+" AND "+target+" AND p.due>="+start+" AND p.due<"+start+"+86400)<"+policyValue('accountCap')+" AND NOT EXISTS(SELECT 1 FROM posts p WHERE "+common+" AND "+target+" AND ABS(p.due-posts.due)<MAX(60,"+policyValue('gapMinutes')+"*60))))";
+}
+export const defaults={enabled:false,dailyCap:3,accountCap:3,gapMinutes:30};
 export async function schedulePolicy(req,e,x,u){
  const p=u.pathname;
  if(p==='/api/studio/schedule-policy'){

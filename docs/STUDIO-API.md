@@ -127,3 +127,6 @@ No new HTTP endpoint or permission. Existing heartbeat transfer_review count is 
 
 
 0.7.8: optional graph.layout maps current node IDs to integer {x,y} (x 0–760, y 0–626); validated server-side and preserved in definition snapshot, never used to determine execution order. Older graphs without layout remain valid.
+
+
+0.7.9: Meta/TikTok enable operations recheck enabled scheduling limits against current due within guarded transaction. Recurring next suggestions additionally apply enabled policy and return policyApplied when suggestions are evaluated. Non-YouTube remains platform-wide; suggestions are advisory and final scheduling revalidates.
