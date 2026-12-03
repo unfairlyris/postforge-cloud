@@ -21,7 +21,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.7.2"
+VERSION = "0.7.3"
 STATES = ("stabilizing", "ready", "blocked_storage", "oversize", "needs_review", "missing", "paused")
 LIMIT = 1000
 
@@ -423,7 +423,7 @@ def main(argv=None):
         if args.command == "doctor":
             print(json.dumps({"version": VERSION, "folders": len(cfg["roots"]), "ffprobe": bool(shutil.which("ffprobe")),
                               "token_configured": bool(re.fullmatch(r"pfa_[A-Za-z0-9_-]{43}", os.environ.get("POSTFORGE_AGENT_TOKEN", ""))),
-                              "upload_supported": cfg.get("upload", False)}))
+                              "upload_supported": True, "upload_configured": cfg.get("upload", False)}))
             return 0 if shutil.which("ffprobe") else 2
         if args.command == "scan":
             files = list(candidates(cfg["roots"]))

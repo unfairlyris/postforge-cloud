@@ -29,3 +29,5 @@ After owner explicitly enables R2 and verifies storage, rotate/enroll the agent 
 
 ## 0.7.2 — Agent hardening (06G.1)
 Status and redacted diagnostics distinguish ingest capability from local opt-in and report aggregate transfer error categories, never raw provider text or file paths. Pausing at a checkpoint does not consume retry attempts. Transient retries use jitter and honor Retry-After (bounded to 24 hours); invalid/ambiguous receipts require explicit review. The current configured folder scope is rechecked before transfer. Existing SQLite databases gain an additive error table; no source deletion. Existing agent card shows transfer review count without a new panel. Sidecar sync and actual Windows/R2 acceptance remain pending.
+
+0.7.3: doctor reports upload capability separately from local opt-in, consistent with status. Windows test fixtures use canonical paths like production config.

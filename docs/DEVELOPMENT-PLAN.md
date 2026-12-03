@@ -99,3 +99,5 @@ External API review, platform account eligibility, Cloudflare resources and user
 
 ### Carry-over 06G.1 (0.7.2)
 Agent retry and diagnostics hardening: jitter and bounded Retry-After, redacted persistent error categories, pause without consuming attempts, explicit review for integrity/receipt failures, configured folder scope recheck, truthful capability status, and transfer review count in existing agent card. No duplicate agent page/control or upload path. Added Python regressions and browser assertion. Windows CI job added; live host/R2, sidecars, fairness, progress and remaining 06C–06F graph/engine acceptance remain pending. CI results must be checked for this SHA.
+
+06G.1 follow-up (0.7.3): first Windows CI exposed noncanonical temporary-directory test fixtures; use resolved paths as production config does, assert discovery through normalized config, and align doctor capability/opt-in fields with status. No relaxation of path/symlink checks; verify new Windows CI before closure.

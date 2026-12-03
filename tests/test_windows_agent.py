@@ -12,7 +12,7 @@ spec.loader.exec_module(agent)
 class AgentTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.base = pathlib.Path(self.tmp.name)
+        self.base = pathlib.Path(self.tmp.name).resolve(strict=True)
         self.root = self.base / "finished"
         self.root.mkdir()
         self.file = self.root / "clip.mp4"
@@ -72,6 +72,8 @@ class AgentTest(unittest.TestCase):
         data = {"api_origin":"https://example.test","worker_id":"test","folders":[{"path":str(self.root)}]}
         p.write_text(json.dumps(data))
         self.assertEqual(agent.config(p)["id"], "test")
+        self.assertEqual(agent.config(p)["roots"], [(self.root.resolve(strict=True), False)])
+        self.assertEqual(list(agent.candidates(agent.config(p)["roots"])), [self.file.resolve(strict=True)])
         p.write_text(json.dumps({**data,"allow_upload":True}))
         self.assertTrue(agent.config(p)["upload"])
         p.write_text(json.dumps({**data,"allow_upload":"true"}))

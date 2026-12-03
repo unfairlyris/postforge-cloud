@@ -110,3 +110,5 @@ Enrollment optionally accepts ingest:true with explicit confirmation; existing t
 
 ## 0.7.2 Agent carry-over
 No new HTTP endpoint or permission. Existing heartbeat transfer_review count is shown in agent card and contributes to degraded status. Local diagnostics add upload_supported (capability), upload_configured (local consent, not server authorization) and redacted aggregate transfer_errors. Actual R2 remains disabled in repository config.
+
+0.7.3: doctor and status distinguish supported vs configured ingest; no HTTP contract change.
