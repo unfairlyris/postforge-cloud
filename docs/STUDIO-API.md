@@ -178,3 +178,6 @@ No new HTTP endpoint or permission. Existing heartbeat transfer_review count is 
 
 
 0.7.25: POST /api/studio/meta/reconcile {id,confirm:true} checks existing review job/session and pinned account via provider GET. Returns {verified:true,status,remoteId} only after confirmed publication and atomic evidence, or {verified:false,status,reason} for pending/unknown remote ID. No upload or publish calls; unknown Instagram media ID stays review. Owner only.
+
+
+0.7.26: agent 0.7.7 persists local discovery checkpoint and missing sweep cursor in SQLite control; no new cloud endpoint or telemetry field. Replay bounded, scope change invalidates checkpoint; actual traversal order can change.

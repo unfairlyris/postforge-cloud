@@ -199,6 +199,48 @@ class AgentTest(unittest.TestCase):
         finally:
             discovery.close()
 
+    def test_persistent_discovery_cursor_bounded_replay(self):
+        for i in range(11):
+            (self.root/("persist-%02d.mp4"%i)).write_bytes(b"x"*20)
+        expected=[p for p in agent.walk_entries(self.cfg["roots"]) if p is not None]
+        d=agent.Discovery(self.cfg["roots"],self.db)
+        self.assertEqual(d.page(limit=4),expected[:4])
+        d.checkpoint()
+        self.assertEqual(d.page(limit=4),expected[4:8])
+        d.checkpoint()
+        d.close()
+        self.db.close()
+        self.db=agent.connect(self.base/"queue.sqlite")
+        resumed=agent.Discovery(self.cfg["roots"],self.db)
+        try:
+            self.assertEqual(resumed.page(limit=4),[])
+            self.assertEqual(resumed.page(limit=4),[])
+            self.assertEqual(resumed.page(limit=4),expected[8:12])
+            resumed.checkpoint()
+            self.assertEqual(resumed.page(limit=4),[])
+            resumed.checkpoint()
+            self.assertEqual(resumed.page(limit=4),expected[:4])
+        finally:
+            resumed.close()
+        changed=agent.Discovery([(self.root,True)],self.db)
+        try:
+            self.assertEqual(changed.replay,0)
+        finally:
+            changed.close()
+
+    def test_bounded_missing_sweep_wraps(self):
+        for i in range(7):
+            p=self.root/("absent-%02d.mp4"%i)
+            self.db.execute("INSERT INTO inventory VALUES(?,?,?,?,?,?,?)",(str(p),20,1,1,"ready","{}",1))
+        self.db.commit()
+        with patch.object(agent,"LIMIT",3):
+            agent.scan(self.db,self.cfg,now=100)
+            self.assertEqual(agent.counts(self.db)["missing"],3)
+            agent.scan(self.db,self.cfg,now=101)
+            self.assertEqual(agent.counts(self.db)["missing"],6)
+            agent.scan(self.db,self.cfg,now=102)
+            self.assertEqual(agent.counts(self.db)["missing"],7)
+
     def test_confirmed_byte_progress(self):
         agent.scan(self.db,self.cfg,now=100)
         agent.scan(self.db,self.cfg,storage=True,now=131,probe_fn=lambda p: {"width":1080})

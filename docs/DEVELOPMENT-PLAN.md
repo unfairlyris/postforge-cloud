@@ -169,3 +169,6 @@ Agent retry and diagnostics hardening: jitter and bounded Retry-After, redacted 
 
 
 03R.5 (0.7.25): explicit Meta read-only reconciliation for review jobs with sealed publish/verify session and verified target identity. Existing status endpoint checked; only known matching remote ID and confirmed published state can atomically record evidence and settle job. Ambiguous Instagram publish without media ID stays in review even if container published. No upload/publish retry, remote deletion, or provider write. Existing post detail exposes action. Mock integration verifies no duplicate provider calls. Live acceptance pending.
+
+
+06G.3b (0.7.26 cloud / 0.7.7 agent): durable local ordinal checkpoint scoped to configured roots, committed after processing page; replay bounded per scan after restart, wrap on exhaustion. Directory iteration order is filesystem-dependent; changes are revisited after wrap (not an exact filesystem snapshot). Bounded local missing-record sweep and cursor. No source mutation or path telemetry. Tests cover restart, scope reset and sweep wrap. Real host acceptance pending.

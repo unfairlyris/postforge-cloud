@@ -22,7 +22,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.7.6"
+VERSION = "0.7.7"
 STATES = ("stabilizing", "ready", "blocked_storage", "oversize", "needs_review", "missing", "paused")
 LIMIT = 1000
 
@@ -114,19 +114,50 @@ def walk_entries(roots):
 
 
 class Discovery:
-    """Keep the bounded traversal position between live scans, not across restart."""
-    def __init__(self,roots):
+    """Bounded traversal; persist a local ordinal, never a remote path.
+    On restart replay at most one page of entries per scan before new work.
+    Directory ordering can change; wrapping revisits every reachable entry.
+    """
+    def __init__(self,roots,db=None):
         self.roots=roots
+        self.db=db
         self.iterator=None
+        self.position=0
+        self.replay=0
+        self.signature=hashlib.sha256(json.dumps([(str(p),r) for p,r in roots],ensure_ascii=False).encode("utf-8")).hexdigest()
+        if db is not None:
+            row=db.execute("SELECT value FROM control WHERE key='discovery_checkpoint'").fetchone()
+            try:
+                saved=json.loads(row[0]) if row else {}
+                if saved.get("scope")==self.signature and type(saved.get("position")) is int and 0<=saved["position"]<=10000000:
+                    self.position=self.replay=saved["position"]
+            except (ValueError,TypeError,AttributeError):
+                pass
 
     def page(self,limit=None):
         limit=LIMIT if limit is None else limit
         if self.iterator is None:
             self.iterator=walk_entries(self.roots)
+        if self.replay:
+            requested=min(limit,self.replay)
+            skipped=len(list(itertools.islice(self.iterator,requested)))
+            self.replay-=skipped
+            if skipped<requested:
+                self.close()
+                self.position=self.replay=0
+            return []
         entries=list(itertools.islice(self.iterator,limit))
-        if len(entries)<limit:
+        self.position+=len(entries)
+        if len(entries)<limit or self.position>=10000000:
             self.close()
+            self.position=self.replay=0
         return [p for p in entries if p is not None]
+
+    def checkpoint(self):
+        if self.db is not None:
+            self.db.execute("INSERT INTO control(key,value) VALUES('discovery_checkpoint',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                            (json.dumps({"scope":self.signature,"position":self.position}),))
+            self.db.commit()
 
     def close(self):
         if self.iterator is not None:
@@ -226,13 +257,20 @@ def scan(db, cfg, storage=False, now=None, probe_fn=probe, discovery=None):
             db.commit()
         except OSError:
             continue
-    # Only mark actually missing files; bounded scans are not exhaustive.
-    for (name,) in db.execute("SELECT path FROM inventory WHERE state!='missing'").fetchall():
+    # Bound missing checks as well. Cursor is local and wraps by path.
+    row=db.execute("SELECT value FROM control WHERE key='missing_cursor'").fetchone()
+    cursor=row[0] if row else ""
+    missing_rows=db.execute("SELECT path FROM inventory WHERE state!='missing' AND path>? ORDER BY path LIMIT ?",(cursor,LIMIT)).fetchall()
+    for (name,) in missing_rows:
         path = pathlib.Path(name)
         in_scope = any((root in path.parents if recursive else path.parent == root) for root, recursive in cfg['roots'])
         if not in_scope or any(unsafe(parent) for parent in path.parents) or unsafe(path) or not path.is_file():
             db.execute("UPDATE inventory SET state='missing',updated=? WHERE path=?", (now, name))
+    db.execute("INSERT INTO control(key,value) VALUES('missing_cursor',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+               (missing_rows[-1][0] if len(missing_rows)==LIMIT else "",))
     db.commit()
+    if discovery is not None:
+        discovery.checkpoint()
 
 
 def counts(db):
@@ -468,12 +506,12 @@ def run(cfg, path, token, once=False):
             db.close()
     db = connect(path)
     thread = threading.Thread(target=heartbeat, daemon=True)
-    discovery=Discovery(cfg["roots"])
+    discovery=Discovery(cfg["roots"],db)
     try:
         if once:
             # Read server availability before the scan, then report current inventory.
             heartbeat()
-            scan(db, {**cfg, 'max': storage['max']}, storage['enabled'])
+            scan(db, {**cfg, 'max': storage['max']}, storage['enabled'], discovery=discovery)
             if storage['enabled'] and storage['ingest']:
                 transfer_one(db, cfg, token)
             heartbeat()

@@ -43,3 +43,7 @@ Continuous run retains a bounded traversal iterator across scans, reaching later
 
 ## 0.7.6 — Optional expired multipart recovery
 Set recover_expired=true in local config only if you want same-agent, same-manifest expired multipart sessions restarted. Default false. A verified completed object always reconciles before restart; mismatched objects, active locks or unconfirmed aborts require review. Only the expired multipart session is aborted; no completed object, local source or other agent session is deleted. Restart uses existing media reservation and re-uploads from server-confirmed zero offset. No actual production acceptance yet.
+
+
+## 0.7.7 — Persistent discovery checkpoint
+Continuous run and run --once use the existing local SQLite control table to save a root-scope hash and ordinal after processing a bounded page. Restart replays at most one page per scan until the saved position is reached; changed directory ordering may cause repeats or skips until the next wrap. Root configuration changes invalidate the checkpoint. Missing-record checks are paginated locally (1,000 per scan). No file paths or checkpoints are sent to the cloud. Dry-run remains read-only. Real Windows host acceptance pending.
