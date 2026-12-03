@@ -136,3 +136,6 @@ Agent retry and diagnostics hardening: jitter and bounded Retry-After, redacted 
 
 
 06I.2b / 06J.2a (0.7.14): opt-in durable manual single-media workflow queue (migration 0004, not applied to production). Explicit idempotent request ID, exact workflow/media snapshots, unique claim and 120-second lease, recovery of expired leases, up to 3 attempts with bounded backoff and up to 2 explicit retry cycles. Cancel queued/expired only. One job per minute under existing scheduler/R2 gates; atomic private draft, run evidence and queue settlement. Existing manual execution, cron scan and approvals remain separate; no approval bypass. Existing Workflow Builder hosts queue dialog, no new navigation. 30 active/200 total cap, latest 50 shown; retention/pagination, durable cron events, multi-action steps and production acceptance remain pending. No migration applied or external calls.
+
+
+03R.3 / 04R.3 / 05R.4 (0.7.15): close legacy Composer and single-review alternate paths by sharing the local remote-evidence guard on cancel/edit/bulk reschedule/preflight and excluding trashed/deleting media on review/new draft/edit/legacy rules. Existing API paths reused, no UI duplication, no provider calls. Regression tests cover alternate-path denial. No remote cancellation or new migration.

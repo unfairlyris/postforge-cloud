@@ -744,6 +744,11 @@ test('local cancellation never hides remote evidence; preview simulates earlier 
  db.prepare("UPDATE posts SET remote_id='remote' WHERE id='safe-p0'").run();
  db.prepare("INSERT INTO settings(key,value) VALUES(?,?)").run('studio:remote:safe-p1','{}');
  assert.equal((await post('/api/post/action',{id:'safe-p0',action:'cancel'})).status,409);
+ assert.equal((await post('/api/draft',{id:'safe-p0',action:'cancel'})).status,409);
+ assert.equal((await post('/api/draft',{...schedule('safe-m0',['instagram']),id:'safe-p0',action:'save',mode:'draft'})).status,409);
+ const remotePreview=await(await post('/api/studio/planner/import-preview',{rows:[{id:'safe-p0',due:at+3600}]})).json();
+ assert.deepEqual(remotePreview.rows[0].reasons,['locked_or_missing']);
+ const remoteBulk=await(await post('/api/studio/bulk',{action:'schedule',ids:['safe-p0'],due:at+3600,interval:0,rights:true,confirm:true})).json();assert.equal(remoteBulk.results[0].ok,false);
  const cancel=await(await post('/api/studio/bulk',{action:'cancel',ids:['safe-p0','safe-p1','safe-p4'],confirm:true})).json();
  assert.deepEqual(cancel.results.map(r=>r.ok),[false,false,true]);
  db.prepare("UPDATE posts SET state='cancelled' WHERE id IN ('safe-p0','safe-p1')").run();
@@ -754,6 +759,10 @@ test('local cancellation never hides remote evidence; preview simulates earlier 
  db.prepare("INSERT INTO settings(key,value) VALUES(?,?)").run('studio:deleting:safe-m2','{}');
  const blocked=await(await post('/api/studio/planner/import-preview',{rows:[{id:'safe-p2',due:at}]})).json();
  assert.deepEqual(blocked.rows[0].reasons,['media_not_approved']);
+ assert.equal((await post('/api/draft',{...schedule('safe-m2',['facebook']),action:'save',mode:'draft'})).status,409);
+ db.prepare("UPDATE media SET state='review' WHERE id='safe-m2'").run();
+ assert.equal((await post('/api/review',{id:'safe-m2',state:'approved'})).status,409);
+ const review=await(await post('/api/studio/bulk',{ids:['safe-m2'],action:'approve',confirm:true})).json();assert.equal(review.results[0].ok,false);
  assert.equal((await post('/api/studio/library/assign',{ids:['safe-m2'],collectionId:null})).status,200);
 });
 
