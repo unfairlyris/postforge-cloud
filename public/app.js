@@ -76,6 +76,7 @@ async function libraryAction(d){const a=d.ext,id=d.id||'';
  }catch(err){toast(err.message,true)}finally{busy=false}
 }
 
+let composerTab='youtube';
 function composerRoute(p){if(p==='youtube')return accountRecords().some(a=>a.accountId===(draft.accountId||'legacy')&&a.connected)?'YouTube API':'Hubungkan channel';if(p==='tiktok')return studioData().tiktok?.pullReady&&ttRecords().some(a=>a.connected)?'Inbox · aktivasi setelah simpan':'Manual · Inbox belum siap';return metaRecords().some(a=>a.platform===p&&a.connected)?'Reels API · aktivasi setelah simpan':'Manual · API belum siap'}
 function composerText(p,k){return String(draft.overrides?.[p]?.[k]||'').trim()||String(draft[k]||'').trim()}
 function composerChecks(){
