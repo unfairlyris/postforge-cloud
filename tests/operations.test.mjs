@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {bulk,allowedIds,runRules,restore} from '../src/operations.js';
 function mockDb(){const batches=[];return {batches,prepare:q=>({bind:(...args)=>({q,args})}),batch:async stmts=>{batches.push(stmts);return stmts.map(()=>({meta:{changes:1}}))}}}
 test('bulk 25 posts uses one transaction; guard rights and draft audience in SQL',async()=>{
- const DB=mockDb();const x={body:async r=>r,now:()=>100,error:s=>Error(s),audit:async()=>{}};
+ const DB=mockDb();const x={body:async r=>r,now:()=>100,error:s=>Error(s),audit:async()=>{},one:async()=>({timezone:'Asia/Jakarta'})};
  const base={action:'schedule',ids:Array.from({length:25},(_,i)=>'p'+i),confirm:true,rights:true,due:200,interval:5,madeForKids:false};
  const result=await bulk(base,{DB},x);
  assert.equal(result.results.filter(r=>r.ok).length,25);assert.equal(DB.batches.length,1);assert.equal(DB.batches[0][1].args[0],500);assert.match(DB.batches[0][0].q,/lease=0/);assert.match(DB.batches[0][0].q,/state!='draft' OR \?=1/);

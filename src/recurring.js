@@ -1,7 +1,7 @@
 import {workspaceZone,wallStamp,wallParse,dayBounds,zoneDays,zoneDayStart,dailyCounts,nextDate} from './timezone.js';
 import {policyKey,defaults,targetExpr} from './schedule-policy.js';
 // Recurring suggestions are templates only; they never create posts.
-// This slice uses explicitly fixed Asia/Jakarta (UTC+07:00), not browser timezone.
+// Workspace IANA timezone; ambiguous/nonexistent recurring wall times are skipped.
 const key='studio:recurring-slots';
 const platforms=['youtube','instagram','facebook','tiktok'];
 const validId=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(v);

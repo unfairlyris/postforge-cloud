@@ -184,3 +184,6 @@ Agent retry and diagnostics hardening: jitter and bounded Retry-After, redacted 
 
 
 05R.7 (0.7.30): existing workspace timezone preference now governs planner, daily capacity guards, provider activation, CSV conflict checks and recurring suggestions. IANA day boundaries support 23/25-hour days; ambiguous/nonexistent wall times rejected or skipped. SQL commit guards compare timezone snapshot and provider due to prevent stale bounds. Existing UTC due values unchanged. CSV scheduled_wib remains fixed WIB, composer remains browser-local, dispatcher monitoring reset remains explicitly WIB. No migration. Changing timezone reinterprets recurring templates and capacity days, not existing post instants. Tests cover DST and snapshot guard.
+
+
+04R.7 / 05R.7a (0.7.31): update isolated bulk test fixture for new timezone read; Chromium edit-workspace acceptance exercises baseline, autosave, reload, mandatory rights, conflict and explicit apply. No live job modified. DST integration already passed in 0.7.30; full regression required.

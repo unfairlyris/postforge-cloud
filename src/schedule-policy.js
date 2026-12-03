@@ -1,6 +1,6 @@
 import {dayBounds,workspaceZone,timezoneExpr} from './timezone.js';
 // Opt-in scheduling limits, checked inside the write transaction.
-// Fixed WIB day boundaries; no provider calls or automatic dispatch.
+// Workspace IANA day boundaries; no provider calls or automatic dispatch.
 export const policyKey='studio:schedule-policy';
 export const accountExpr=alias=>"COALESCE((SELECT value FROM settings WHERE key='studio:post-account:'||"+alias+".id),'legacy')";
 export const providerTargetExpr=alias=>"(CASE WHEN "+alias+".platform='tiktok' THEN (SELECT value FROM settings WHERE key='studio:tt-target:'||"+alias+".id) ELSE (SELECT value FROM settings WHERE key='studio:meta-target:'||"+alias+".id) END)";

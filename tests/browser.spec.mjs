@@ -43,7 +43,7 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
    else if(p==='/api/studio/presets'){if(route.request().method()==='GET')data={rows:presets};else{const d=route.request().postDataJSON();if(d.action==='save'){const i=presets.findIndex(p=>p.id===d.id);if(i>=0)presets[i]={...d.preset,id:d.id};else presets.push({...d.preset,id:'new-preset'});data={ok:true}}}}
    else if(p==='/api/studio/cloud-drafts/detail')data=clouds.get(u.searchParams.get('id'));
    else if(p==='/api/studio/cloud-drafts'){if(route.request().method()==='GET')data={rows:[...clouds.values()].map(v=>({id:v.id,title:v.snapshot.title,revision:v.revision,updated:now}))};else{const d=route.request().postDataJSON(),old=clouds.get(d.id);if((old?.revision||0)!==d.revision)return route.fulfill({status:409,json:{error:'Konflik revisi'}});const v={id:d.id,revision:d.revision+1,updated:now,snapshot:d.snapshot,history:old?[{revision:old.revision,updated:now,snapshot:old.snapshot},...old.history]:[]};clouds.set(d.id,v);data={revision:v.revision,id:v.id}}}
-   else if(p==='/api/draft'){submitted.push(route.request().postDataJSON());data={ok:true}}
+   else if(p==='/api/draft'){const d=route.request().postDataJSON();if(d.id==='p2'&&(!d.expected||['title','caption','privacy','due','updated','state'].some(k=>d.expected[k]!==ig[k])))return route.fulfill({status:409,json:{error:'Post telah berubah. Buka ulang post.'}});submitted.push(d);data={ok:true}}
    else if(p==='/api/studio/library')data={page:Number(u.searchParams.get('page')||0),limit:24,total:25,rows:[{...media,metadata:{tags:'test tag'},distribution:'youtube:review'}],collections:[{id:'c1',name:'Highlights',count:1,path:'Highlights',depth:0},{id:'c2',name:'Gaming',count:0,path:'Highlights / Gaming',parentId:'c1',depth:1}]};
    else if(p==='/api/studio/library/detail')data={media:{...media,metadata:{tags:'test tag',transcript:'Example transcript'}},posts:[post]};
    else if(p==='/api/studio/meta/candidates')data={pages:[{id:'123',name:'Page Test',igId:'456',igName:'IG Test'}]};
@@ -363,6 +363,34 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  assert.equal(await page.getByText('Belum melapor',{exact:false}).count(),0);
  assert.equal(await page.locator('dialog input[value=pfa_mock_secret]').count(),0);
  await page.locator('dialog [data-close]').first().click();
+ // Edit scratch acceptance: local/cloud autosave, reload, conflict and explicit apply.
+ await page.locator('.sidebar [data-go=queue]').click();
+ await page.locator('[data-post="p2"]').first().click();
+ await page.locator('dialog [data-edit="p2"]').click();
+ await page.locator('#compose input[name=title]').fill('Edit workspace title');
+ await page.locator('#mode').selectOption('draft');
+ await page.locator('[data-ext=cloud-save]').click();
+ await page.waitForFunction(()=>document.querySelector('#cloud-save-status')?.textContent==='Tersimpan di cloud · r1');
+ const edit=[...clouds.values()].find(c=>c.snapshot.postId==='p2');assert.ok(edit);
+ assert.equal(edit.snapshot.base.title,'Meta Clip');assert.equal(ig.title,'Meta Clip');
+ assert.equal(edit.snapshot.base.caption,'caption');
+ await page.locator('#compose textarea[name=caption]').fill('Edit scratch caption');
+ await page.waitForFunction(()=>document.querySelector('#cloud-save-status')?.textContent==='Tersimpan di cloud · r2');
+ assert.equal(clouds.get(edit.id).snapshot.caption,'Edit scratch caption');assert.equal(submitted.length,1);
+ await page.reload();await page.locator('#compose input[name=title]').waitFor();
+ assert.equal(await page.locator('#compose input[name=title]').inputValue(),'Edit workspace title');
+ assert.equal(await page.locator('#compose textarea[name=caption]').inputValue(),'Edit scratch caption');
+ assert.equal(await page.locator('#compose input[name=rights]').isChecked(),false);
+ ig.caption='Changed externally';
+ await page.locator('#compose input[name=rights]').check();
+ await page.locator('#compose button[type=submit]').click();
+ await page.getByText('Post telah berubah. Buka ulang post.',{exact:true}).waitFor();
+ assert.equal(submitted.length,1);
+ ig.caption='caption';
+ await page.locator('#compose button[type=submit]').click();
+ await page.locator('.sidebar [data-go=queue][aria-current=page]').waitFor();
+ assert.equal(submitted.length,2);assert.equal(submitted[1].id,'p2');assert.deepEqual(submitted[1].expected,edit.snapshot.base);
+ assert.equal(submitted[1].caption,'Edit scratch caption');
  await page.setViewportSize({width:390,height:844});await page.locator('.sidebar [data-go=dashboard]').click();await page.getByRole('heading',{name:'Command Center',exact:true}).waitFor();assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2),'mobile dashboard overflow');
  assert.deepEqual(errors,[]);
  }finally{await browser.close()}
