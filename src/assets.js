@@ -24,6 +24,33 @@ function subtitleValue(v,x){
  if(!name.toLowerCase().endsWith('.'+v.format)||!content.includes('-->')||(v.format==='vtt'&&!/^WEBVTT(?:\s|$)/.test(content)))throw x.error('Format subtitle invalid.');
  return {name,format:v.format,content};
 }
+// Scoped ingest may fill missing fields on its own verified review media only.
+export async function agentSidecar(req,e,x,agent){
+ const d=await x.body(req);
+ if(!valid(d.id)||!d.metadata||typeof d.metadata!=='object'||Array.isArray(d.metadata))throw x.error('Sidecar invalid.');
+ const m=await x.one(e,'SELECT * FROM media WHERE id=?',d.id),ns='agent:'+agent+':';
+ if(!m||m.source!=='openshorts'||!m.source_ref?.startsWith(ns))throw x.error('Media agent tidak tersedia.',404);
+ if(!e.MEDIA)throw x.error('R2 belum aktif.',503);
+ const o=await e.MEDIA.head(m.id);
+ if(!o||o.size!==m.size||o.customMetadata?.fingerprint!==m.source_ref.slice(ns.length))throw x.error('Receipt tidak terverifikasi.',409);
+ const guard="EXISTS(SELECT 1 FROM media WHERE id=? AND state='review' AND source_ref=? AND NOT EXISTS(SELECT 1 FROM settings WHERE key IN ('studio:trash:'||media.id,'studio:deleting:'||media.id)))";
+ if(m.state!=='review'||await x.one(e,"SELECT key FROM settings WHERE key IN (?,?)",tp+m.id,dp+m.id))throw x.error('Sidecar hanya untuk media review.',409);
+ const old=await get(e,x,ap+m.id),v=parse(old?.value)||{},incoming={};
+ for(const [k,max] of Object.entries({width:16384,height:16384,duration:86400,fps:1000})){const n=num(d.metadata[k],max,x);if(n!==null)incoming[k]=n}
+ if(d.metadata.codec!=null){const codec=text(d.metadata.codec,40,x);if(!/^[A-Za-z0-9_]{1,40}$/.test(codec))throw x.error('Codec invalid.');incoming.codec=codec}
+ if(d.subtitle!=null){const sub=subtitleValue(d.subtitle,x);if(!/^[A-Za-z0-9._-]+$/.test(sub.name))throw x.error('Nama subtitle invalid.');incoming.subtitle=sub}
+ // Exact replay succeeds, but agent never replaces owner fields or removes assets.
+ let changed=false;
+ for(const [k,value] of Object.entries(incoming)){
+  if(v[k]!=null&&v[k]!==''&&JSON.stringify(v[k])!==JSON.stringify(value))throw x.error('Sidecar berbeda; pemeriksaan owner diperlukan.',409);
+  if(v[k]==null||v[k]===''){v[k]=value;changed=true}
+ }
+ if(!changed)return {id:m.id,sidecar:true,unchanged:true};
+ v.updated=x.now();const raw=JSON.stringify(v);
+ const result=old?await x.run(e,"UPDATE settings SET value=? WHERE key=? AND value=? AND "+guard,raw,ap+m.id,old.value,m.id,m.source_ref):await x.run(e,"INSERT OR IGNORE INTO settings(key,value) SELECT ?,? WHERE "+guard+" AND (SELECT COUNT(*) FROM settings WHERE key LIKE 'studio:asset:%')<200",ap+m.id,raw,m.id,m.source_ref);
+ if(!result.meta?.changes)throw x.error('Asset berubah atau batas sidecar tercapai.',409);
+ return {id:m.id,sidecar:true};
+}
 export async function assetRoute(req,e,x,u){
  const p=u.pathname,method=req.method;
  if(p==='/api/studio/assets/trash'&&method==='GET'){

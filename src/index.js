@@ -1,6 +1,6 @@
 import {workflowRoute,workflowTick} from './workflows.js';
 import {agentOwner,agentHeartbeat,ingestIdentity} from './worker-agents.js';
-import {assetRoute} from './assets.js';
+import {assetRoute,agentSidecar} from './assets.js';
 import {uploadRoute} from './uploads.js';
 import {limitGuard,wibStart} from './monitor.js';
 import {tiktokRoute,tiktokJob,tiktokMedia} from './tiktok.js';
@@ -207,6 +207,7 @@ async function tick(e){
 }
 async function handler(req,e){const u=new URL(req.url),p=u.pathname;const method=req.method;
   const sx={one,all,run,body,now,id,error,accessToken,random,b64,sha,equal,audit,channelBinding,verifiedAccess,accountList,accountAccess,seal,unseal,range};
+  if(p==='/api/v1/agent/ingest/sidecar'){origin(req,e);const agentId=await ingestIdentity(req,e,sx,u);return json(await agentSidecar(req,e,sx,agentId));}
   if(['/api/v1/agent/ingest/start','/api/v1/agent/ingest/part','/api/v1/agent/ingest/complete'].includes(p)){origin(req,e);const agentId=await ingestIdentity(req,e,sx,u);const v=new URL(u);v.pathname=p.replace('/api/v1/agent/ingest/','/api/studio/uploads/');return json(await uploadRoute(req,e,{...sx,maxFile,maxStorage,agentId},v));}
   if(p==='/api/v1/agent/heartbeat'){origin(req,e);return json(await agentHeartbeat(req,e,sx));}
   if(p==='/api/v1/worker/heartbeat'&&method==='POST'){origin(req,e);if(!e.WORKER_TOKEN||e.WORKER_TOKEN.length<32||!await equal(req.headers.get('authorization'),'Bearer '+e.WORKER_TOKEN))throw error('Worker access denied.',401);return json(await heartbeat(req,e,sx));}

@@ -56,8 +56,9 @@ export async function uploadRoute(req,e,x,u){
   }
   if(m.state!=='uploading')return completed(e,x,m,fingerprint);
   const s=await lock(e,x,m.id);try{
-   if(s.v.expires<=x.now())throw x.error('Sesi kedaluwarsa. Batalkan sesi lama sebelum mengulang.',409);
+   // A completed object may have survived a lost response even after session expiry.
    if(await finish(e,x,m,s))return {...display(m),receipt:true,state:'review',offset:m.size,duplicate:true};
+   if(s.v.expires<=x.now())throw x.error('Sesi kedaluwarsa. Batalkan sesi lama sebelum mengulang.',409);
    if(!s.v.uploadId){const upload=await e.MEDIA.createMultipartUpload(m.id,{httpMetadata:{contentType:'video/mp4'},customMetadata:{fingerprint}});await persist(e,x,m.id,s,{...s.v,uploadId:upload.uploadId})}
    return {...display(m,s.v),locked:false};
   }finally{await release(e,x,m.id,s)}

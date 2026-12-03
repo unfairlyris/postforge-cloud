@@ -103,3 +103,6 @@ Agent retry and diagnostics hardening: jitter and bounded Retry-After, redacted 
 06G.1 follow-up (0.7.3): first Windows CI exposed noncanonical temporary-directory test fixtures; use resolved paths as production config does, assert discovery through normalized config, and align doctor capability/opt-in fields with status. No relaxation of path/symlink checks; verify new Windows CI before closure.
 
 06G.1 regression follow-up: browser fixture now exercises the no-report enrollment state and subsequent heartbeat refresh separately, including a single agent card and token nonredisclosure. This is a test/documentation-only change; runtime version remains 0.7.3. Recheck all CI before proceeding.
+
+
+06G.2a (0.7.4): explicit local allow_sidecars (false by default), bounded exact-sibling SRT/VTT and ffprobe technical metadata; authenticated ingest-only write to existing Asset Inspector record after verified R2 receipt, review-state and same-agent guard, CAS and no overwrite, replay safe. Expired start reconciles verified completed object before expiry rejection. Unfinished expired sessions still require owner cancellation. No cover/JSON/transcript sync, late sidecars after transferred state, actual R2/Windows host acceptance or new UI page; remaining recovery and telemetry work open.

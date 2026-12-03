@@ -587,6 +587,18 @@ test('scoped agent ingest: opt-in, isolation, resumable parts, verified receipt 
  assert.equal((await send(a,'part',undefined,e,'&id='+s.id+'&part=2',last)).status,200);
  const final=await(await send(a,'complete',{id:s.id})).json();assert.equal(final.receipt,true);assert.equal(final.state,'review');assert.equal(final.offset,bytes.length);
  assert.equal((await(await send(a,'start',data)).json()).receipt,true);
+ const side={id:s.id,metadata:{width:1080,height:1920,codec:'h264'},subtitle:{name:'clip.srt',format:'srt',content:'1\n00:00:00,000 --> 00:00:01,000\nTest'}};
+ assert.equal((await send(b,'sidecar',side)).status,404);
+ assert.equal((await send(c,'sidecar',side)).status,401);
+ assert.equal((await send(a,'sidecar',side,{...e,MEDIA:undefined})).status,503);
+ assert.equal((await send(a,'sidecar',{...side,metadata:{width:99999}})).status,400);
+ assert.equal((await(await send(a,'sidecar',side)).json()).sidecar,true);
+ assert.equal((await(await send(a,'sidecar',side)).json()).unchanged,true);
+ assert.equal((await send(a,'sidecar',{...side,metadata:{width:720}})).status,409);
+ const asset=await(await call(e,'/api/studio/assets?id='+s.id)).json();assert.equal(asset.asset.width,1080);assert.equal(asset.asset.subtitleName,'clip.srt');
+ db.prepare("UPDATE media SET state='approved' WHERE id=?").run(s.id);
+ assert.equal((await send(a,'sidecar',side)).status,409);
+ db.prepare("UPDATE media SET state='review' WHERE id=?").run(s.id);
  assert.equal(db.prepare('SELECT source FROM media WHERE id=?').get(s.id).source,'openshorts');
  assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,0);
  objects.delete(s.id);assert.equal((await send(a,'complete',{id:s.id})).status,409);

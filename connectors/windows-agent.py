@@ -21,7 +21,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.7.3"
+VERSION = "0.7.4"
 STATES = ("stabilizing", "ready", "blocked_storage", "oversize", "needs_review", "missing", "paused")
 LIMIT = 1000
 
@@ -61,7 +61,9 @@ def config(path):
         return v
     if type(data.get("allow_upload", False)) is not bool:
         raise ValueError("allow_upload must be boolean.")
-    return {"upload": data.get("allow_upload", False), "origin": origin, "id": data["worker_id"], "roots": roots,
+    if type(data.get("allow_sidecars", False)) is not bool:
+        raise ValueError("allow_sidecars must be boolean.")
+    return {"upload": data.get("allow_upload", False), "sidecars": data.get("allow_sidecars", False), "origin": origin, "id": data["worker_id"], "roots": roots,
             "scan": bounded("scan_seconds", 30, 10, 3600),
             "stable": bounded("stable_seconds", 120, 30, 3600),
             "heartbeat": bounded("heartbeat_seconds", 30, 15, 60),
@@ -261,6 +263,31 @@ def ingest_request(cfg, token, action, data, **params):
     with urllib.request.build_opener(NoRedirect()).open(req, timeout=40) as response:
         return json.loads(response.read(32768))
 
+def read_sidecar(path):
+    # Explicit opt-in, exact sibling basename, no recursive search or arbitrary files.
+    siblings = [path.with_suffix(ext) for ext in (".srt", ".vtt")]
+    present = [p for p in siblings if p.exists() or p.is_symlink()]
+    if not present:
+        return None
+    if len(present) != 1:
+        raise ValueError("ambiguous subtitle")
+    p = present[0]
+    if unsafe(p) or any(unsafe(parent) for parent in p.parents) or not p.is_file():
+        raise ValueError("unsafe subtitle")
+    before = p.stat()
+    with p.open("rb") as stream:
+        raw = stream.read(128001)
+    after = p.stat()
+    if unsafe(p) or len(raw)>128000 or (before.st_size,before.st_mtime_ns)!=(after.st_size,after.st_mtime_ns) or len(raw)!=before.st_size:
+        raise ValueError("subtitle changed or too large")
+    content = raw.decode("utf-8-sig").strip()
+    fmt = p.suffix[1:].lower()
+    if len(content.encode("utf-16-le"))//2>32000 or "-->" not in content or (fmt=="vtt" and not re.match(r"^WEBVTT(?:\s|$)",content)):
+        raise ValueError("invalid subtitle")
+    name = re.sub(r"[^A-Za-z0-9._-]","_",p.stem)[:140]+"."+fmt
+    return {"name":name,"format":fmt,"content":content}
+
+
 def transfer_one(db, cfg, token, clock=time.time, send=ingest_request):
     if paused(db) or not cfg.get("upload"):
         return False
@@ -307,6 +334,11 @@ def transfer_one(db, cfg, token, clock=time.time, send=ingest_request):
         db.commit()
     try:
         verify()
+        sidecar=None
+        if cfg.get("sidecars"):
+            raw=db.execute("SELECT metadata FROM inventory WHERE path=? AND size=? AND mtime=?",(name,size,mtime)).fetchone()
+            metadata=json.loads(raw[0]) if raw and raw[0] else {}
+            sidecar={"metadata":{k:metadata[k] for k in ("width","height","duration","fps","codec") if metadata.get(k) is not None},"subtitle":read_sidecar(path)}
         hashes=[]
         with path.open("rb") as f:
             while True:
@@ -342,6 +374,17 @@ def transfer_one(db, cfg, token, clock=time.time, send=ingest_request):
         v=send(cfg,token,"complete",{"id":remote})
         if v.get("receipt") is not True or v.get("id")!=remote or v.get("offset")!=size or v.get("state") not in ("review","approved"):
             raise ValueError("receipt not verified")
+        if sidecar is not None and (sidecar["metadata"] or sidecar["subtitle"]):
+            verify()
+            if paused(db):
+                finish("retrying",0,consume=False)
+                return False
+            # Re-read the sibling to reject changes since manifest preparation.
+            if read_sidecar(path)!=sidecar["subtitle"]:
+                raise ValueError("subtitle changed")
+            ack=send(cfg,token,"sidecar",{"id":remote,**sidecar})
+            if ack.get("id")!=remote or ack.get("sidecar") is not True:
+                raise ValueError("invalid sidecar receipt")
         finish("transferred")
         return True
     except urllib.error.HTTPError as err:
@@ -423,7 +466,7 @@ def main(argv=None):
         if args.command == "doctor":
             print(json.dumps({"version": VERSION, "folders": len(cfg["roots"]), "ffprobe": bool(shutil.which("ffprobe")),
                               "token_configured": bool(re.fullmatch(r"pfa_[A-Za-z0-9_-]{43}", os.environ.get("POSTFORGE_AGENT_TOKEN", ""))),
-                              "upload_supported": True, "upload_configured": cfg.get("upload", False)}))
+                              "upload_supported": True, "upload_configured": cfg.get("upload", False), "sidecars_configured": cfg.get("sidecars", False)}))
             return 0 if shutil.which("ffprobe") else 2
         if args.command == "scan":
             files = list(candidates(cfg["roots"]))
@@ -447,7 +490,7 @@ def main(argv=None):
                 db.commit()
             print(json.dumps({"version": VERSION, "paused": paused(db), "counts": counts(db),
                               "transfer_errors": transfer_errors(db), "upload_supported": True,
-                              "upload_configured": cfg.get("upload", False)}))
+                              "upload_configured": cfg.get("upload", False), "sidecars_configured": cfg.get("sidecars", False)}))
         finally:
             db.close()
         return 0

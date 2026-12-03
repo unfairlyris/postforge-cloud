@@ -139,6 +139,37 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(agent.transfer_errors(self.db),{"integrity_or_receipt":1})
         self.assertTrue(self.file.exists())
 
+    def test_opt_in_sidecar_receipt_and_restart(self):
+        subtitle=self.file.with_suffix(".srt")
+        subtitle.write_text("1\n00:00:00,000 --> 00:00:01,000\nTest",encoding="utf-8")
+        agent.scan(self.db,self.cfg,now=100)
+        agent.scan(self.db,self.cfg,storage=True,now=131,probe_fn=lambda p: {"width":1080,"codec":"h264"})
+        rid="12345678-1234-1234-1234-123456789012"
+        calls=[]
+        def send(cfg,token,action,data,**params):
+            calls.append(action)
+            if action=="start": return {"id":rid,"offset":20}
+            if action=="complete": return {"id":rid,"offset":20,"state":"review","receipt":True}
+            self.assertEqual(data["metadata"],{"width":1080,"codec":"h264"})
+            self.assertEqual(data["subtitle"]["name"],"clip.srt")
+            self.assertNotIn(str(self.root),json.dumps(data))
+            return {"id":rid,"sidecar":True}
+        self.assertTrue(agent.transfer_one(self.db,{**self.cfg,"upload":True,"sidecars":True},"secret",clock=lambda:200,send=send))
+        self.assertEqual(calls,["start","complete","sidecar"])
+        self.assertTrue(subtitle.exists())
+        self.assertEqual(agent.counts(self.db)["transferred"],1)
+        self.assertFalse(agent.transfer_one(self.db,{**self.cfg,"upload":True,"sidecars":True},"secret",clock=lambda:201,send=send))
+
+    def test_ambiguous_or_oversize_sidecar(self):
+        self.file.with_suffix(".srt").write_text("1 --> 2",encoding="utf-8")
+        self.file.with_suffix(".vtt").write_text("WEBVTT\n1 --> 2",encoding="utf-8")
+        with self.assertRaises(ValueError):
+            agent.read_sidecar(self.file)
+        self.file.with_suffix(".vtt").unlink()
+        self.file.with_suffix(".srt").write_bytes(b"x"*128001)
+        with self.assertRaises(ValueError):
+            agent.read_sidecar(self.file)
+
     def test_report_contains_only_counts(self):
         class Reply:
             def __enter__(self): return self
