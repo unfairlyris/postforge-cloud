@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import worker,{range,validateSchedule} from '../src/index.js';
-import {workflowJobTick} from '../src/workflows.js';
+import {workflowJobTick,workflowTick} from '../src/workflows.js';
 const origin='https://postforge-test.workers.dev',team='test.cloudflareaccess.com';
 const base64=x=>Buffer.from(x).toString('base64url');
 const pair=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
@@ -890,4 +890,31 @@ test('edit scratch autosave never modifies posts; exact baseline protects same-s
  db.prepare("UPDATE posts SET caption='Old' WHERE id='edit-p'").run();
  assert.equal((await apply()).status,200);assert.equal(db.prepare("SELECT title FROM posts WHERE id='edit-p'").get().title,'Edited');
  assert.equal((await apply()).status,409);
+});
+
+test('opt-in durable approved scan queues once per snapshot; no publish, cancellation and lease recovery',async()=>{
+ const {e,db}=setup(),path='/api/studio/workflows';let time=Math.floor(Date.now()/1000);
+ const x={now:()=>time,id:()=>crypto.randomUUID(),one:(e,q,...a)=>e.DB.prepare(q).bind(...a).first(),all:async(e,q,...a)=>(await e.DB.prepare(q).bind(...a).all()).results,run:(e,q,...a)=>e.DB.prepare(q).bind(...a).run(),error:(message,status=400)=>Object.assign(Error(message),{status})};
+ for(const id of ['cron-a','cron-b'])db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES(?,?,?,?,?,?)").run(id,id+'.mp4',100,'approved',time,'openshorts');
+ const w={name:'Cron',trigger:'approved_scan',enabled:true,durableCron:true,nodes:[{id:'draft',kind:'draft',platform:'youtube',caption:'Cron'}]};
+ const save=workflow=>call(e,path,{method:'POST',data:{action:'save',id:'cron-flow',revision:0,confirm:true,workflow}});
+ assert.equal((await save(w)).status,503);
+ db.exec(readFileSync(new URL('../migrations/0004_workflow_jobs.sql',import.meta.url),'utf8'));
+ assert.equal((await save({...w,trigger:'manual'})).status,400);assert.equal((await save(w)).status,200);
+ await workflowTick(e,x);assert.equal(db.prepare('SELECT COUNT(*) n FROM workflow_jobs').get().n,0);
+ db.prepare("UPDATE settings SET value='0' WHERE key='paused'").run();
+ time+=300;await workflowTick(e,x);await workflowTick(e,x);
+ let jobs=db.prepare("SELECT * FROM workflow_jobs").all();assert.equal(jobs.length,1);assert.equal(jobs[0].media_id,'cron-a');assert.equal(jobs[0].state,'queued');
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,0);
+ const first=jobs[0].id;assert.equal((await call(e,path+'/jobs',{method:'POST',data:{id:first,action:'cancel',confirm:true}})).status,200);
+ time+=300;await workflowTick(e,x);
+ jobs=db.prepare("SELECT * FROM workflow_jobs").all();assert.equal(jobs.length,2);
+ const second=jobs.find(j=>j.media_id==='cron-b').id;
+ db.prepare("UPDATE workflow_jobs SET state='running',attempts=1,claim='old',lease_until=? WHERE id=?").run(time-1,second);
+ await workflowJobTick(e,x);
+ const done=db.prepare("SELECT * FROM workflow_jobs WHERE id=?").get(second);assert.equal(done.state,'succeeded');assert.equal(done.attempts,2);assert.equal(JSON.parse(done.result_json).automatic,true);assert.equal(JSON.parse(done.result_json).created,1);
+ for(let i=0;i<3;i++){time+=300;await workflowTick(e,x)}
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM workflow_jobs').get().n,2);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM posts WHERE state='draft' AND privacy='private'").get().n,1);
+ assert.equal((await(await call(e,path+'/jobs')).json()).rows.every(j=>j.automatic),true);
 });

@@ -276,7 +276,7 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  await page.getByRole('heading',{name:'Workflow approvals',exact:true}).waitFor();
  await page.locator('dialog [data-ext=wf-list]').click();
  await page.locator('[data-ext=wf-new]').click();
- assert.equal(await page.locator('#wfeditor input[name=requireApproval]').isChecked(),false);
+ assert.equal(await page.locator('#wfeditor input[name=requireApproval]').isChecked(),false);assert.equal(await page.locator('#wfeditor input[name=durableCron]').isChecked(),false);
  await page.locator('#wfeditor input[name=name]').fill('OpenShorts workflow');
  const wfTransfer=await page.evaluateHandle(()=>new DataTransfer());
  await page.locator('[data-wf-kind=source]').dispatchEvent('dragstart',{dataTransfer:wfTransfer});

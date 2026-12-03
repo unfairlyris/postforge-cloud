@@ -160,3 +160,6 @@ Agent retry and diagnostics hardening: jitter and bounded Retry-After, redacted 
 
 
 04R.6 (0.7.22): existing-post edit scratch autosave using the existing cloud workspace store. Immutable post/media/platform/account and exact baseline (title/caption/privacy/due/state/updated/audience); explicit apply checks baseline plus same-transaction CAS and existing remote/lease/media guards. Autosave never updates posts. Existing workspaces unaffected. No new page, migration or provider call. Browser edit-workspace acceptance remains pending; backend regression covers same-second conflict and immutable binding.
+
+
+06I.3b (0.7.23): opt-in durableCron for approved_scan, using migration 0004 and existing queue. Each round-robin scan examines at most ten approved media and enqueues at most one new actionable exact definition/media snapshot. Deterministic request IDs retain cancellation/replay protection; full queue retains cursor. Existing scan execution remains default. Job tick executes under existing lease/pause/storage guard with automatic run evidence. No publish, no new migration, no second engine. 200 record cap still requires retention design. Tests cover schema gate, cancellation, replay and expired lease recovery.

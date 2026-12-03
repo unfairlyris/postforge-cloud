@@ -7,6 +7,8 @@ const parse=v=>JSON.parse(v);
 function validate(d,x){
  if(typeof d.name!=='string'||!d.name.trim()||d.name.length>100||typeof d.enabled!=='boolean'||!['manual','approved_scan'].includes(d.trigger)||!Array.isArray(d.nodes)||d.nodes.length<1||d.nodes.length>8)throw x.error('Workflow invalid.');
  if(d.requireApproval!==undefined&&typeof d.requireApproval!=='boolean')throw x.error('Approval invalid.');
+ if(d.durableCron!==undefined&&typeof d.durableCron!=='boolean')throw x.error('Durable cron invalid.');
+ if(d.durableCron===true&&d.trigger!=='approved_scan')throw x.error('Durable cron memerlukan approved_scan.');
  if(d.requireApproval===true&&d.trigger!=='manual')throw x.error('Approval saat ini hanya mendukung trigger manual.');
  const graphMode=d.graph!=null;let action=false;const ids=new Set(),nodes=d.nodes.map(n=>{
   if(!n||!valid(n.id)||['__proto__','constructor','prototype'].includes(n.id)||ids.has(n.id))throw x.error('Node invalid.');ids.add(n.id);
@@ -20,7 +22,7 @@ function validate(d,x){
  });
  if(!action)throw x.error('Satu action draft diperlukan.');
  const graph=graphMode?validateGraph(d.graph,nodes,x):null;
- return {name:d.name.trim(),enabled:d.enabled,trigger:d.trigger,nodes,...(graph?{graph}:{}),...(d.requireApproval===true?{requireApproval:true}:{})};
+ return {name:d.name.trim(),enabled:d.enabled,trigger:d.trigger,nodes,...(graph?{graph}:{}),...(d.requireApproval===true?{requireApproval:true}:{}),...(d.durableCron===true?{durableCron:true}:{})};
 }
 function validateGraph(g,nodes,x){
  const byId=new Map(nodes.map(n=>[n.id,n])),ports=new Set(),out=new Map();
@@ -117,7 +119,7 @@ async function approvalRoute(req,e,x,u){
  return {approval:publicApproval(await x.one(e,'SELECT * FROM workflow_approvals WHERE id=?',r.id))};
 }
 const jobsReady=async(e,x)=>!!await x.one(e,"SELECT name FROM sqlite_master WHERE type='table' AND name='workflow_jobs'");
-const jobPublic=r=>({id:r.id,workflowId:r.workflow_id,revision:r.revision,mediaId:r.media_id,name:parse(r.workflow_json).name,state:r.state,attempts:r.attempts,retries:r.retries,created:r.created,updated:r.updated,nextTry:r.next_try,leaseUntil:r.lease_until,error:r.error,runId:r.run_id,result:r.result_json?parse(r.result_json):null});
+const jobPublic=r=>({id:r.id,workflowId:r.workflow_id,revision:r.revision,mediaId:r.media_id,name:parse(r.workflow_json).name,automatic:parse(r.workflow_json).trigger==='approved_scan',state:r.state,attempts:r.attempts,retries:r.retries,created:r.created,updated:r.updated,nextTry:r.next_try,leaseUntil:r.lease_until,error:r.error,runId:r.run_id,result:r.result_json?parse(r.result_json):null});
 const jobClaimGuard="EXISTS(SELECT 1 FROM workflow_jobs WHERE id=? AND state='running' AND claim=? AND lease_until>?) AND EXISTS(SELECT 1 FROM settings WHERE key='paused' AND value='0')";
 async function jobRoute(req,e,x,u){
  if(!await jobsReady(e,x))throw x.error('Migration antrean workflow belum diterapkan.',503);
@@ -170,7 +172,7 @@ export async function workflowJobTick(e,x){
  try{
   const row=await get(e,x,j.workflow_id),m=await x.one(e,mediaSelect+" AND m.id=?",j.media_id);
   if(!row||row.value!==j.workflow_json||!m||mediaSnapshot(m)!==j.media_json){category='snapshot_changed';permanent=true;throw Error('stale snapshot')}
-  await execute(e,x,j.workflow_id,row,false,j.media_id,false,null,j);
+  await execute(e,x,j.workflow_id,row,false,j.media_id,parse(row.value).trigger==='approved_scan',null,j);
  }catch{
   const failed=permanent||j.attempts>=3,at=x.now();
   await x.run(e,"UPDATE workflow_jobs SET state=?,error=?,next_try=?,updated=?,lease_until=0,claim=NULL WHERE id=? AND state='running' AND claim=?",failed?'failed':'queued',category,at+60*j.attempts,at,j.id,claim);
@@ -181,7 +183,7 @@ async function execute(e,x,id,row,dry,mediaId=null,automatic=false,approval=null
  if(!dry&&!w.enabled)throw x.error('Workflow nonaktif.',409);
  if(!dry&&w.requireApproval&&!approval)throw x.error('Approval diperlukan.',409);
  if(approval&&(!w.requireApproval||automatic||dry))throw x.error('Approval invalid.',409);
- if(job&&(approval||w.requireApproval||automatic||dry||w.trigger!=='manual'||job.workflow_json!==row.value))throw x.error('Job invalid.',409);
+ if(job&&(approval||w.requireApproval||dry||(automatic?!(w.trigger==='approved_scan'&&w.durableCron):w.trigger!=='manual')||job.workflow_json!==row.value))throw x.error('Job invalid.',409);
  if(automatic&&w.trigger!=='approved_scan')return {skipped:true};
  if(w.trigger==='manual'&&!mediaId)throw x.error('Pilih media untuk trigger manual.');
  const cursorKey='studio:workflow-cursor:'+id;
@@ -208,7 +210,7 @@ async function execute(e,x,id,row,dry,mediaId=null,automatic=false,approval=null
  }
  if(dry)return {dryRun:true,results,created:0};
  // Record the definition and each actual insert outcome atomically.
- const run={id:runId,workflowId:id,name:w.name,revision:w.revision,at:time,automatic,evidence:'atomic',definition:{trigger:w.trigger,nodes:w.nodes,...(w.graph?{graph:w.graph}:{}),...(w.requireApproval?{requireApproval:true}:{})},...(approval?{approvalId:approval.id}:{}),...(job?{jobId:job.id}:{}),created:0,results};
+ const run={id:runId,workflowId:id,name:w.name,revision:w.revision,at:time,automatic,evidence:'atomic',definition:{trigger:w.trigger,nodes:w.nodes,...(w.graph?{graph:w.graph}:{}),...(w.requireApproval?{requireApproval:true}:{}),...(w.durableCron?{durableCron:true}:{})},...(approval?{approvalId:approval.id}:{}),...(job?{jobId:job.id}:{}),created:0,results};
  const statements=[e.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)"+approvalGuard+((approval||job)?" AND "+mediaGuard:"")).bind(history+runId,JSON.stringify(run),key,row.value,...approvalArgs,...((approval||job)?mediaArgs(rows[0]):[]))];
  for(const v of stmts){
   statements.push(v.stmt,e.DB.prepare("UPDATE settings SET value=json_set(value,?,CASE WHEN changes()=1 THEN 'created' ELSE 'skipped' END,'$.created',json_extract(value,'$.created')+CASE WHEN changes()=1 THEN 1 ELSE 0 END) WHERE key=?").bind('$.results['+v.index+'].status',history+runId));
@@ -256,9 +258,32 @@ export async function workflowRoute(req,e,x,u){
  if(d.action==='delete'){if(!row)throw x.error('Workflow tidak ditemukan.',404);const r=await x.run(e,'DELETE FROM settings WHERE key=? AND value=?',prefix+d.id,row.value);if(!r.meta?.changes)throw x.error('Workflow berubah.',409);return {ok:true}}
  if(d.action!=='save')throw x.error('Action invalid.');
  const next={...validate(d.workflow,x),revision:d.revision+1},raw=JSON.stringify(next);
+ if(next.durableCron&&!await jobsReady(e,x))throw x.error('Migration antrean workflow belum diterapkan.',503);
  if(next.requireApproval&&!await approvalReady(e,x))throw x.error('Migration approval belum diterapkan.',503);
  const r=row?await x.run(e,'UPDATE settings SET value=? WHERE key=? AND value=?',raw,prefix+d.id,row.value):await x.run(e,"INSERT OR IGNORE INTO settings(key,value) SELECT ?,? WHERE (SELECT COUNT(*) FROM settings WHERE key LIKE 'studio:workflow:%')<30",prefix+d.id,raw);
  if(!r.meta?.changes)throw x.error('Konflik atau batas 30 workflow.',409);return {id:d.id,...next};
+}
+// One eligible media per scan, using the existing durable job queue. Deterministic
+// ID binds the exact definition and media snapshot; replay and cancellation persist.
+async function enqueueCron(e,x,row){
+ if(!e.MEDIA||!await jobsReady(e,x)||!await x.one(e,"SELECT key FROM settings WHERE key='paused' AND value='0'"))return;
+ const w=parse(row.value),id=row.key.slice(prefix.length),cursorKey='studio:workflow-cursor:'+id;
+ const cur=(await x.one(e,'SELECT value FROM settings WHERE key=?',cursorKey))?.value||'';
+ const rows=await x.all(e,mediaSelect+" AND m.id>? ORDER BY m.id LIMIT 10",cur);
+ let next=rows.length===10?rows.at(-1).id:'';
+ for(const m of rows){
+  let meta={};try{meta=parse(m.metadata)||{}}catch{}
+  const trace=traverse(w,m,meta);
+  let needed=false;
+  for(const {action} of trace.actions){if(!await x.one(e,'SELECT id FROM posts WHERE media_id=? AND platform=? LIMIT 1',m.id,action.platform)){needed=true;break}}
+  if(!needed)continue;
+  const snapshot=mediaSnapshot(m),bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([id,row.value,snapshot]))),jobId='cron-'+Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
+  if(await x.one(e,'SELECT id FROM workflow_jobs WHERE id=?',jobId))continue;
+  const t=x.now(),out=await x.run(e,"INSERT OR IGNORE INTO workflow_jobs(id,workflow_id,revision,media_id,workflow_json,media_json,state,created,updated,next_try) SELECT ?,?,?,?,?,?,'queued',?,?,? WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?) AND "+mediaGuard+" AND EXISTS(SELECT 1 FROM settings WHERE key='paused' AND value='0') AND (SELECT COUNT(*) FROM workflow_jobs)<200 AND (SELECT COUNT(*) FROM workflow_jobs WHERE state IN ('queued','running'))<30",jobId,id,w.revision,m.id,row.value,snapshot,t,t,t,row.key,row.value,...mediaArgs(m));
+  if(!out.meta?.changes&&!await x.one(e,'SELECT id FROM workflow_jobs WHERE id=?',jobId))return; // capacity/stale: retain cursor
+  next=m.id;break;
+ }
+ await x.run(e,"INSERT INTO settings(key,value) SELECT ?,? WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?) AND EXISTS(SELECT 1 FROM settings WHERE key='paused' AND value='0') ON CONFLICT(key) DO UPDATE SET value=excluded.value",cursorKey,next,row.key,row.value);
 }
 export async function workflowTick(e,x){
  // Global minute lease: prevents overlapping cron invocations and caps work.
@@ -268,6 +293,7 @@ export async function workflowTick(e,x){
  const rows=await x.all(e,"SELECT key,value FROM settings WHERE key LIKE 'studio:workflow:%' AND json_extract(value,'$.enabled')=1 AND json_extract(value,'$.trigger')='approved_scan' ORDER BY key LIMIT 30");
  if(!rows.length)return;
  const cur=(await x.one(e,"SELECT value FROM settings WHERE key='studio:workflow-roundrobin'"))?.value||'',row=rows.find(r=>r.key>cur)||rows[0];
- await execute(e,x,row.key.slice(prefix.length),row,false,null,true);
+ if(parse(row.value).durableCron)await enqueueCron(e,x,row);
+ else await execute(e,x,row.key.slice(prefix.length),row,false,null,true);
  await x.run(e,"INSERT INTO settings(key,value) VALUES('studio:workflow-roundrobin',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",row.key);
 }

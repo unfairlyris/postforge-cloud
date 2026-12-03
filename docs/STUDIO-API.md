@@ -169,3 +169,6 @@ No new HTTP endpoint or permission. Existing heartbeat transfer_review count is 
 
 
 0.7.22: cloud draft snapshot optionally accepts postId and base (title,caption,privacy,due,updated,state,made_for_kids). Initial edit scratch verifies identity and baseline against post; subsequent save/restore cannot change identity or base. Explicit /api/draft save may include expected baseline; mismatch returns 409. Existing direct edits also use atomic CAS on selected row. Scratch writes do not update publishing jobs.
+
+
+0.7.23: workflow durableCron:true is valid only for approved_scan with migration 0004. Cron creates at most one durable job per selected workflow scan using a deterministic ID derived from exact workflow and media snapshot; no repeat until snapshot changes, including cancelled jobs. Job API exposes automatic boolean. Default legacy scan remains unchanged; explicit Run/dry run still supported. Capacity exhaustion retains cursor. No provider side effects.
