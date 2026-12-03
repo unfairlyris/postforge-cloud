@@ -184,3 +184,6 @@ No new HTTP endpoint or permission. Existing heartbeat transfer_review count is 
 
 
 0.7.27: scheduling target pools use pinned YouTube accounts, bound Meta/TikTok targets, or unbound manual platform pool. Activation atomically checks the selected provider account cap/spacing and global daily cap. Unbound recurring suggestions and CSV use manual pool. Existing jobs not moved; fixed WIB policy unchanged.
+
+
+0.7.28: agent 0.7.8 checks for late stable SRT/VTT siblings after verified media transfer, using existing scoped sidecar endpoint with empty metadata. Existing review-only constraints and owner conflict protections unchanged; no automatic replacement or provider delivery.

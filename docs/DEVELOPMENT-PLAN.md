@@ -175,3 +175,6 @@ Agent retry and diagnostics hardening: jitter and bounded Retry-After, redacted 
 
 
 03R.6 / 05R.6 (0.7.27): independent provider account caps at activation, with separate manual pool per non-YouTube platform until binding; global daily cap unchanged. Shared schedule, bulk, recurring and CSV preflight use the same target grouping. Provider activation also uses existing local cancellation/evidence and trash guards. Fixed WIB retained. Regression tests distinguish same and different bound accounts. Agent run --once stays stateless to avoid replay starvation; continuous mode persists. No migration or real provider calls.
+
+
+06G.2c (0.7.28 cloud / 0.7.8 agent): late subtitle sync on opted-in transferred media; separate local SQLite state/lease, two stable observations, receipt/scope verification, bounded one candidate per scan, digest replay and no overwrite. Existing review-only server endpoint reused; permanent conflicts require review without re-uploading video. Local aggregate diagnostics, no new cloud routes. Actual host/R2 acceptance pending.

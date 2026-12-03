@@ -22,7 +22,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.7.7"
+VERSION = "0.7.8"
 STATES = ("stabilizing", "ready", "blocked_storage", "oversize", "needs_review", "missing", "paused")
 LIMIT = 1000
 
@@ -182,6 +182,9 @@ def connect(path):
     db.execute("CREATE TABLE IF NOT EXISTS control(key TEXT PRIMARY KEY,value TEXT)")
     db.execute("""CREATE TABLE IF NOT EXISTS transfers(path TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, state TEXT, attempts INTEGER, next_try REAL, lease REAL, owner TEXT, remote_id TEXT, offset INTEGER)""")
     db.execute("""CREATE TABLE IF NOT EXISTS transfer_errors(path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, category TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS late_sidecars(path TEXT PRIMARY KEY,size INTEGER NOT NULL,mtime INTEGER NOT NULL,remote_id TEXT NOT NULL,
+        digest TEXT,pending TEXT,first_seen REAL NOT NULL DEFAULT 0,state TEXT NOT NULL,next_try REAL NOT NULL DEFAULT 0,
+        attempts INTEGER NOT NULL DEFAULT 0,lease REAL NOT NULL DEFAULT 0,owner TEXT)""")
     db.commit()
     return db
 
@@ -365,6 +368,92 @@ def read_sidecar(path):
     return {"name":name,"format":fmt,"content":content}
 
 
+def subtitle_digest(sub):
+    return hashlib.sha256(json.dumps(sub,sort_keys=True,ensure_ascii=False).encode("utf-8")).hexdigest() if sub else None
+
+
+def late_sidecar_review(db):
+    return db.execute("""SELECT COUNT(*) FROM late_sidecars s JOIN transfers t ON t.path=s.path AND t.size=s.size AND t.mtime=s.mtime AND t.remote_id=s.remote_id
+        JOIN inventory i ON i.path=t.path AND i.size=t.size AND i.mtime=t.mtime WHERE i.state!='missing' AND s.state='review'""").fetchone()[0]
+
+
+def sync_late_sidecar(db,cfg,token,clock=time.time,send=ingest_request):
+    # Separate from media transfer: never calls start/part/complete or changes its receipt.
+    if paused(db) or not cfg.get("upload") or not cfg.get("sidecars"):
+        return False
+    now=clock()
+    owner=uuid.uuid4().hex
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        row=db.execute("""SELECT t.path,t.size,t.mtime,t.remote_id,s.digest,s.pending,COALESCE(s.first_seen,0),COALESCE(s.attempts,0)
+            FROM transfers t JOIN inventory i ON i.path=t.path AND i.size=t.size AND i.mtime=t.mtime
+            LEFT JOIN late_sidecars s ON s.path=t.path AND s.size=t.size AND s.mtime=t.mtime AND s.remote_id=t.remote_id
+            WHERE t.state='transferred' AND t.offset=t.size AND t.remote_id IS NOT NULL AND i.state='ready'
+            AND (s.path IS NULL OR (s.state!='review' AND s.next_try<=? AND s.lease<=?))
+            ORDER BY COALESCE(s.next_try,0),t.path LIMIT 1""",(now,now)).fetchone()
+        if not row:
+            db.commit()
+            return False
+        name,size,mtime,remote,old,pending,first,attempts=row
+        db.execute("""INSERT INTO late_sidecars(path,size,mtime,remote_id,digest,pending,first_seen,state,next_try,attempts,lease,owner)
+            VALUES(?,?,?,?,?,?,?,'checking',0,?,?,?) ON CONFLICT(path) DO UPDATE SET size=excluded.size,mtime=excluded.mtime,remote_id=excluded.remote_id,
+            digest=excluded.digest,pending=excluded.pending,first_seen=excluded.first_seen,state='checking',next_try=0,attempts=excluded.attempts,lease=excluded.lease,owner=excluded.owner""",
+            (name,size,mtime,remote,old,pending,first,attempts,now+120,owner))
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    path=pathlib.Path(name)
+    def finish(state,digest=old,seen=None,first_seen=0,delay=300,retries=0):
+        db.execute("""UPDATE late_sidecars SET state=?,digest=?,pending=?,first_seen=?,next_try=?,attempts=?,lease=0,owner=NULL
+            WHERE path=? AND owner=?""",(state,digest,seen,first_seen,clock()+delay,retries,name,owner))
+        db.commit()
+    def verify():
+        if not any((root in path.parents if recursive else path.parent==root) for root,recursive in cfg["roots"]) or unsafe(path) or any(unsafe(p) for p in path.parents):
+            raise ValueError("unsafe source")
+        st=path.stat()
+        if (st.st_size,st.st_mtime_ns)!=(size,mtime) or not re.fullmatch(r"[a-f0-9-]{36}",remote):
+            raise ValueError("changed source or invalid receipt")
+        if not db.execute("SELECT 1 FROM transfers WHERE path=? AND size=? AND mtime=? AND remote_id=? AND state='transferred' AND offset=size",(name,size,mtime,remote)).fetchone():
+            raise ValueError("receipt changed")
+    try:
+        verify()
+        sub=read_sidecar(path)
+        digest=subtitle_digest(sub)
+        if not digest or digest==old:
+            finish("watching")
+            return False
+        if old:
+            finish("review")
+            return False
+        if pending!=digest or now<first:
+            finish("watching",seen=digest,first_seen=now,delay=cfg["stable"])
+            return False
+        if now-first<cfg["stable"]:
+            finish("watching",seen=digest,first_seen=first,delay=cfg["stable"]-(now-first))
+            return False
+        verify()
+        if paused(db):
+            finish("watching",seen=digest,first_seen=first,delay=0,retries=attempts)
+            return False
+        if read_sidecar(path)!=sub:
+            finish("watching",delay=cfg["stable"])
+            return False
+        ack=send(cfg,token,"sidecar",{"id":remote,"metadata":{},"subtitle":sub})
+        if ack.get("id")!=remote or ack.get("sidecar") is not True:
+            raise ValueError("invalid sidecar receipt")
+        finish("watching",digest=digest)
+        return True
+    except urllib.error.HTTPError as err:
+        permanent=err.code in (400,401,403,404,409,413) or attempts>=4
+        finish("review" if permanent else "retrying",seen=pending,first_seen=first,delay=retry_delay(attempts,clock(),err.headers),retries=attempts+1)
+    except (ValueError,KeyError,TypeError,IndexError):
+        finish("review")
+    except OSError:
+        finish("review" if attempts>=4 else "retrying",seen=pending,first_seen=first,delay=retry_delay(attempts,clock()),retries=attempts+1)
+    return False
+
+
 def transfer_one(db, cfg, token, clock=time.time, send=ingest_request):
     if paused(db) or not cfg.get("upload"):
         return False
@@ -465,6 +554,10 @@ def transfer_one(db, cfg, token, clock=time.time, send=ingest_request):
             ack=send(cfg,token,"sidecar",{"id":remote,**sidecar})
             if ack.get("id")!=remote or ack.get("sidecar") is not True:
                 raise ValueError("invalid sidecar receipt")
+        if sidecar is not None:
+            # Seed acknowledged subtitle hash; missing siblings can arrive later.
+            db.execute("""INSERT OR REPLACE INTO late_sidecars(path,size,mtime,remote_id,digest,state,next_try)
+                VALUES(?,?,?,?,?,'watching',?)""",(name,size,mtime,remote,subtitle_digest(sidecar["subtitle"]),clock()+300))
         finish("transferred")
         return True
     except urllib.error.HTTPError as err:
@@ -514,6 +607,7 @@ def run(cfg, path, token, once=False):
             scan(db, {**cfg, 'max': storage['max']}, storage['enabled'], discovery=discovery)
             if storage['enabled'] and storage['ingest']:
                 transfer_one(db, cfg, token)
+                sync_late_sidecar(db, cfg, token)
             heartbeat()
             return
         thread.start()
@@ -521,6 +615,7 @@ def run(cfg, path, token, once=False):
             scan(db, {**cfg, "max": storage["max"]}, storage["enabled"], discovery=discovery)
             if storage["enabled"] and storage["ingest"]:
                 transfer_one(db, cfg, token)
+                sync_late_sidecar(db, cfg, token)
             stop.wait(cfg["scan"])
     finally:
         stop.set()
@@ -569,9 +664,10 @@ def main(argv=None):
                 db.execute("UPDATE inventory SET metadata=NULL,state='stabilizing',first_seen=? WHERE state='needs_review'", (time.time(),))
                 db.execute("UPDATE transfers SET state='retrying',attempts=0,next_try=0 WHERE state IN ('review','retrying') AND lease<=?", (time.time(),))
                 db.execute("DELETE FROM transfer_errors WHERE path IN (SELECT path FROM transfers WHERE state='retrying' AND attempts=0 AND next_try=0)")
+                db.execute("UPDATE late_sidecars SET state='watching',attempts=0,next_try=0 WHERE state IN ('review','retrying') AND lease<=?",(time.time(),))
                 db.commit()
             print(json.dumps({"version": VERSION, "paused": paused(db), "counts": counts(db),
-                              "transfer_errors": transfer_errors(db), "progress": transfer_progress(db), "upload_supported": True,
+                              "transfer_errors": transfer_errors(db), "late_sidecar_review": late_sidecar_review(db), "progress": transfer_progress(db), "upload_supported": True,
                               "upload_configured": cfg.get("upload", False), "sidecars_configured": cfg.get("sidecars", False), "expired_recovery_configured": cfg.get("recover_expired", False)}))
         finally:
             db.close()

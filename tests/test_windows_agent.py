@@ -174,6 +174,38 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(agent.counts(self.db)["transferred"],1)
         self.assertFalse(agent.transfer_one(self.db,{**self.cfg,"upload":True,"sidecars":True},"secret",clock=lambda:201,send=send))
 
+    def test_late_subtitle_only_sync_and_stability(self):
+        agent.scan(self.db,self.cfg,now=100)
+        agent.scan(self.db,self.cfg,storage=True,now=131,probe_fn=lambda p: {"width":1080})
+        rid="12345678-1234-1234-1234-123456789012"
+        cfg={**self.cfg,"upload":True,"sidecars":True}
+        calls=[]
+        def send(cfg,token,action,data,**params):
+            calls.append(action)
+            if action=="start": return {"id":rid,"offset":20}
+            if action=="complete": return {"id":rid,"offset":20,"state":"review","receipt":True}
+            return {"id":rid,"sidecar":True}
+        self.assertTrue(agent.transfer_one(self.db,cfg,"secret",clock=lambda:200,send=send))
+        self.assertEqual(calls,["start","complete","sidecar"])
+        calls.clear()
+        subtitle=self.file.with_suffix(".srt")
+        subtitle.write_text("1\n00:00:00,000 --> 00:00:01,000\nLate",encoding="utf-8")
+        self.assertFalse(agent.sync_late_sidecar(self.db,cfg,"secret",clock=lambda:500,send=send))
+        self.assertEqual(calls,[])
+        self.assertFalse(agent.sync_late_sidecar(self.db,cfg,"secret",clock=lambda:529,send=send))
+        self.db.close()
+        self.db=agent.connect(self.base/"queue.sqlite")
+        self.assertTrue(agent.sync_late_sidecar(self.db,cfg,"secret",clock=lambda:530,send=send))
+        self.assertEqual(calls,["sidecar"])
+        self.assertEqual(agent.counts(self.db)["transferred"],1)
+        self.assertFalse(agent.sync_late_sidecar(self.db,cfg,"secret",clock=lambda:830,send=send))
+        self.assertEqual(calls,["sidecar"])
+        subtitle.write_text("1\n00:00:00,000 --> 00:00:01,000\nChanged",encoding="utf-8")
+        self.assertFalse(agent.sync_late_sidecar(self.db,cfg,"secret",clock=lambda:1130,send=send))
+        self.assertEqual(agent.late_sidecar_review(self.db),1)
+        self.assertEqual(calls,["sidecar"])
+        self.assertEqual(self.file.read_bytes(),b"x"*20)
+
     def test_ambiguous_or_oversize_sidecar(self):
         self.file.with_suffix(".srt").write_text("1 --> 2",encoding="utf-8")
         self.file.with_suffix(".vtt").write_text("WEBVTT\n1 --> 2",encoding="utf-8")
