@@ -117,3 +117,5 @@ Batch 04E: resumable multipart browser upload manager, multi-file drag/drop, med
 Batch 04F: asset sidecars, variant metadata, recycle bin, attachment and bulk collection drag/drop, and explicit expired upload maintenance. R2 remains disabled by default.
 
 Batch 05A: database-backed month/week/day Content Planner with filtering and guarded date drag/drop. R2 configuration unchanged.
+
+Batch 05B: draft backlog, time-slot drag/drop, confirmed bulk scheduling and media-to-composer scheduling. R2 unchanged.

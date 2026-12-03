@@ -1,5 +1,12 @@
 // Bounded owner-only calendar query. UTC epoch seconds; client chooses display timezone.
 export async function plannerRoute(req,e,x,u){
+ if(req.method==='GET'&&u.pathname==='/api/studio/planner/backlog'){
+  const page=Number(u.searchParams.get('page')||0),q=(u.searchParams.get('q')||'').trim().slice(0,120);
+  if(!Number.isSafeInteger(page)||page<0||page>10000)throw x.error('Halaman invalid.');
+  const where=" WHERE state='draft' AND instr(lower(title||' '||caption),lower(?))>0";
+  const [count,rows,media]=await Promise.all([x.one(e,'SELECT COUNT(*) AS n FROM posts'+where,q),x.all(e,"SELECT id,media_id,platform,title,caption,privacy,due,state,updated,lease,made_for_kids,(SELECT value FROM settings WHERE key='studio:post-account:'||posts.id) AS accountId FROM posts"+where+' ORDER BY updated DESC,id LIMIT 24 OFFSET ?',q,page*24),x.all(e,"SELECT id,name,size,state FROM media WHERE state='approved' AND instr(lower(name),lower(?))>0 ORDER BY created DESC,id LIMIT 12",q)]);
+  return {page,total:count.n,rows,media};
+ }
  if(req.method!=='GET'||u.pathname!=='/api/studio/planner')throw x.error('Not found.',404);
  const from=Number(u.searchParams.get('from')),to=Number(u.searchParams.get('to')),platform=u.searchParams.get('platform')||'all',status=u.searchParams.get('status')||'all',q=(u.searchParams.get('q')||'').trim().slice(0,120);
  if(!Number.isSafeInteger(from)||!Number.isSafeInteger(to)||from<0||to<=from||to-from>43*86400||to>4102444800)throw x.error('Rentang kalender invalid.');

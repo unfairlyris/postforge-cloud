@@ -472,3 +472,26 @@ test('planner period query includes old posts outside global snapshot, filters a
  for(let i=0;i<501;i++){const id='planner-m'+i;db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES(?,?,?,?,?,?)").run(id,'clip.mp4',100,'approved',now,'worker');insert.run('active-'+i,id,'facebook','Bulk','caption','private',from+120,'published',now)}
  v=await(await get()).json();assert.equal(v.total,502);assert.equal(v.rows.length,500);assert.equal(v.truncated,true);
 });
+
+test('planner backlog and guarded bulk scheduling: explicit rights, audience, stale snapshot and account protection',async()=>{
+ const {e,db}=setup(),now=Math.floor(Date.now()/1000);
+ for(let i=0;i<26;i++){
+  db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES(?,?,?,?,?,?)").run('back-m'+i,'Backlog '+i+'.mp4',100,'approved',now,'worker');
+  db.prepare("INSERT INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated) VALUES(?,?,?,?,?,?,?,?,?)").run('back-p'+i,'back-m'+i,i===25?'youtube':'instagram','Backlog '+i,'caption','private',now,'draft',now);
+ }
+ const path='/api/studio/planner/backlog',get=async(q='')=>(await(await call(e,path+q)).json());
+ assert.equal((await call(e,path,{auth:null})).status,401);
+ assert.equal((await call(e,path+'?page=-1')).status,400);
+ let v=await get();assert.equal(v.total,26);assert.equal(v.rows.length,24);assert.equal(v.media.length,12);
+ assert.equal((await get('?page=1')).rows.length,2);assert.equal((await get('?q=Backlog%2025')).rows.length,1);
+ const ids=['back-p0','back-p1','back-p25'],expected=ids.map(id=>({id,state:'draft',due:now,updated:now}));
+ const d={ids,expected,action:'schedule',confirm:true,rights:true,due:now+3600,interval:15,madeForKids:false},bulk=data=>call(e,'/api/studio/bulk',{method:'POST',data});
+ assert.equal((await bulk({...d,rights:false})).status,400);
+ assert.equal((await bulk({...d,expected:[expected[1],expected[0],expected[2]]})).status,400);
+ db.prepare("UPDATE posts SET updated=? WHERE id='back-p1'").run(now+1);
+ const res=await bulk(d);assert.equal(res.status,200);assert.deepEqual((await res.json()).results.map(r=>r.ok),[true,false,false]);
+ assert.equal(db.prepare("SELECT state FROM posts WHERE id='back-p0'").get().state,'manual');
+ assert.equal(db.prepare("SELECT state FROM posts WHERE id='back-p1'").get().state,'draft');
+ assert.equal((await get()).total,25);
+ assert.equal((await(await bulk(d)).json()).results[0].ok,false);
+});

@@ -11,6 +11,7 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  const now=Math.floor(Date.now()/1000),post={id:'p1',media_id:'m1',platform:'youtube',title:'Clip A',caption:'caption',state:'review',due:now,updated:now,error:'Mock failure',privacy:'private',attempts:2},media={id:'m1',name:'clip.mp4',state:'approved',created:now,size:100};
  const notification={id:'post:p1:'+now,severity:'error',title:'Publikasi perlu perhatian',detail:'Clip A',at:now,target:'jobs',postId:'p1'};
  let read=false;const jobs=[];const submitted=[];const clouds=new Map();const transfers=new Map();const assignments=[];const sidecars=new Map();const presets=[{id:'preset1',kind:'publishing',name:'Gaming preset',category:'Gaming',favorite:false,platforms:['youtube','instagram'],privacy:'public',accountId:'legacy',title:'{{title}}',caption:'{{filename}} #gaming',overrides:{instagram:{caption:'IG {{title}}'}}},{id:'tags1',kind:'hashtags',name:'Gaming tags',category:'Gaming',favorite:true,hashtags:'#shorts #gaming'}];const freshMedia={id:'m2',name:'new-clip.mp4',state:'approved',created:now,size:100};const tt={id:'p3',media_id:'m1',platform:'tiktok',title:'TikTok Clip',caption:'caption',state:'manual',privacy:'private',due:now,updated:now};const ig={id:'p2',media_id:'m1',platform:'instagram',title:'Meta Clip',caption:'caption',state:'manual',privacy:'public',due:now,updated:now};
+ const unscheduled=[{id:'draft-a',media_id:'m2',platform:'instagram',title:'Unscheduled A',caption:'',privacy:'private',state:'draft',due:now,updated:now,lease:0},{id:'draft-b',media_id:'m2',platform:'facebook',title:'Unscheduled B',caption:'',privacy:'private',state:'draft',due:now,updated:now,lease:0}];const plannerWrites=[];
  await page.route('https://postforge.test/**',async route=>{
   const u=new URL(route.request().url()),p=u.pathname;
   if(p.startsWith('/api/')){
@@ -21,7 +22,9 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
    else if(p==='/api/studio/uploads/start'){const d=route.request().postDataJSON(),id='upload-'+transfers.size;transfers.set(id,{id,size:d.size,offset:0,state:'uploading'});data=transfers.get(id)}
    else if(p==='/api/studio/uploads/part'){const id=u.searchParams.get('id'),v=transfers.get(id);v.offset=route.request().postDataBuffer().length;data=v}
    else if(p==='/api/studio/uploads/complete'){const d=route.request().postDataJSON(),v=transfers.get(d.id);v.state='review';data=v}
-   else if(p==='/api/studio/planner'){const from=Number(u.searchParams.get('from')),to=Number(u.searchParams.get('to')),platform=u.searchParams.get('platform'),status=u.searchParams.get('status'),q=u.searchParams.get('q')||'';const rows=[post,ig,tt].filter(p=>p.due>=from&&p.due<to&&(platform==='all'||p.platform===platform)&&(status==='all'||p.state===status)&&p.title.toLowerCase().includes(q.toLowerCase()));data={from,to,total:rows.length,rows,truncated:false}}
+   else if(p==='/api/studio/planner/backlog')data={page:0,total:unscheduled.filter(p=>p.state==='draft').length,rows:unscheduled.filter(p=>p.state==='draft'),media:[freshMedia]};
+   else if(p==='/api/studio/bulk'){const d=route.request().postDataJSON();plannerWrites.push(d);d.ids.forEach((id,i)=>{const p=unscheduled.find(p=>p.id===id);if(p){p.state='manual';p.due=d.due+i*d.interval*60}});data={results:d.ids.map(id=>({id,ok:true}))}}
+   else if(p==='/api/studio/planner'){const from=Number(u.searchParams.get('from')),to=Number(u.searchParams.get('to')),platform=u.searchParams.get('platform'),status=u.searchParams.get('status'),q=u.searchParams.get('q')||'';const rows=[post,ig,tt,...unscheduled.filter(p=>p.state!=='draft')].filter(p=>p.due>=from&&p.due<to&&(platform==='all'||p.platform===platform)&&(status==='all'||p.state===status)&&p.title.toLowerCase().includes(q.toLowerCase()));data={from,to,total:rows.length,rows,truncated:false}}
    else if(p==='/api/studio/assets/trash')data={rows:[]};
    else if(p==='/api/studio/assets'){if(route.request().method()==='POST'){const d=route.request().postDataJSON();sidecars.set(d.id,{...(sidecars.get(d.id)||{}),...d,...(d.subtitle?{subtitleName:d.subtitle.name}:{})});data={ok:true}}else data={asset:sidecars.get(u.searchParams.get('id'))||{},variants:[]}}
    else if(p==='/api/studio/library/assign'){const d=route.request().postDataJSON();assignments.push(d);data={results:d.ids.map(id=>({id,ok:true}))}}
@@ -172,7 +175,7 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  await page.locator('.planner-grid').waitFor();
  assert.equal(await page.locator('.planner-cell').count(),42);
  await page.locator('[data-ext=planner-mode][data-value=week]').click();
- await page.locator('.planner-week').waitFor();assert.equal(await page.locator('.planner-cell').count(),7);
+ await page.locator('.planner-week').waitFor();assert.equal(await page.locator('.planner-week .planner-slot').count(),168);
  await page.locator('[data-ext=planner-mode][data-value=day]').click();
  await page.locator('.planner-day').waitFor();assert.equal(await page.locator('.planner-day .planner-event').count(),3);
  await page.locator('#plannerfilters select[name=platform]').selectOption('instagram');
@@ -181,6 +184,23 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  await page.locator('.planner-day [data-post=p2]').click();await page.getByRole('heading',{name:'Detail post',exact:true}).waitFor();await page.locator('dialog [data-close]').first().click();
  await page.locator('[data-month="1"]').click();await page.locator('.planner-day').waitFor();assert.equal(await page.locator('.planner-day .planner-event').count(),0);
  await page.locator('[data-today]').click();await page.waitForFunction(()=>document.querySelectorAll('.planner-day .planner-event').length===1);
+
+ await page.locator('[data-month="1"]').click();await page.locator('.planner-day .planner-slot').first().waitFor();
+ assert.equal(await page.locator('.planner-day .planner-slot').count(),24);
+ await page.locator('.planner-backlog [data-planner-pick=draft-a]').check();
+ await page.locator('.planner-backlog [data-planner-pick=draft-b]').check();
+ const dt=await page.evaluateHandle(()=>new DataTransfer());
+ await page.locator('.planner-backlog [data-post=draft-a]').dispatchEvent('dragstart',{dataTransfer:dt});
+ await page.locator('.planner-day [data-drop-hour="9"]').dispatchEvent('drop',{dataTransfer:dt});
+ await page.getByRole('heading',{name:'Konfirmasi jadwal',exact:true}).waitFor();assert.equal(plannerWrites.length,0);
+ assert.match(await page.locator('#plannermoveform input[name=when]').inputValue(),/T09:00$/);
+ await page.locator('#plannermoveform select[name=audience]').selectOption('no');
+ await page.locator('#plannermoveform input[name=interval]').fill('15');
+ await page.locator('#plannermoveform input[name=rights]').check();
+ await page.locator('#plannermoveform button[type=submit]').click();
+ await page.locator('dialog[open]').waitFor({state:'hidden'});
+ await page.waitForFunction(()=>!document.querySelector('.planner-backlog [data-post=draft-a]'));
+ assert.deepEqual(plannerWrites[0].ids,['draft-a','draft-b']);assert.equal(plannerWrites[0].interval,15);assert.equal(plannerWrites[0].expected[0].state,'draft');
  await page.locator('[data-ext=planner-mode][data-value=month]').click();await page.locator('.planner-grid').waitFor();
  await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2),'mobile planner overflow');
  await page.setViewportSize({width:390,height:844});await page.locator('.sidebar [data-go=dashboard]').click();await page.getByRole('heading',{name:'Command Center',exact:true}).waitFor();assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2),'mobile dashboard overflow');
