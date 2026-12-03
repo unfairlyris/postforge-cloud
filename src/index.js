@@ -1,3 +1,4 @@
+import {agentOwner,agentHeartbeat} from './worker-agents.js';
 import {assetRoute} from './assets.js';
 import {uploadRoute} from './uploads.js';
 import {limitGuard,wibStart} from './monitor.js';
@@ -205,6 +206,7 @@ async function tick(e){
 }
 async function handler(req,e){const u=new URL(req.url),p=u.pathname;const method=req.method;
   const sx={one,all,run,body,now,id,error,accessToken,random,b64,sha,equal,audit,channelBinding,verifiedAccess,accountList,accountAccess,seal,unseal,range};
+  if(p==='/api/v1/agent/heartbeat'){origin(req,e);return json(await agentHeartbeat(req,e,sx));}
   if(p==='/api/v1/worker/heartbeat'&&method==='POST'){origin(req,e);if(!e.WORKER_TOKEN||e.WORKER_TOKEN.length<32||!await equal(req.headers.get('authorization'),'Bearer '+e.WORKER_TOKEN))throw error('Worker access denied.',401);return json(await heartbeat(req,e,sx));}
   if(['/api/v1/status','/api/v1/media','/api/v1/posts'].includes(p)){origin(req,e);return json(await external(req,e,sx));}
   if(p==='/api/v1/worker/upload'&&method==='POST'){origin(req,e);if(!e.WORKER_TOKEN||e.WORKER_TOKEN.length<32||!await equal(req.headers.get('authorization'),'Bearer '+e.WORKER_TOKEN))throw error('Worker access denied.',401);return upload(req,e,'openshorts');}
@@ -217,6 +219,7 @@ async function handler(req,e){const u=new URL(req.url),p=u.pathname;const method
   if(method==='POST'){if(req.headers.get('origin')!==origin(req,e))throw error('Origin denied.',403);}
   if(p==='/api/studio/tiktok'||p.startsWith('/api/studio/tiktok/')){const v=await tiktokRoute(req,e,sx,u);return v.redirect?new Response(null,{status:303,headers:{location:v.redirect,'cache-control':'no-store','referrer-policy':'no-referrer'}}):json(v);}
   if(p==='/api/studio/meta'||p.startsWith('/api/studio/meta/')){const v=await metaRoute(req,e,sx,u);return v.redirect?new Response(null,{status:303,headers:{location:v.redirect,'cache-control':'no-store','referrer-policy':'no-referrer'}}):json(v);}
+  if(p==='/api/studio/agents')return json(await agentOwner(req,e,sx,u));
   if(p==='/api/studio/assets'||p.startsWith('/api/studio/assets/')){const v=await assetRoute(req,e,sx,u);return v instanceof Response?v:json(v);}
   if(p==='/api/studio/uploads'||p.startsWith('/api/studio/uploads/'))return json(await uploadRoute(req,e,{...sx,maxFile,maxStorage},u));
   if(p==='/api/studio'||p.startsWith('/api/studio/'))return json(await studio(req,e,sx));

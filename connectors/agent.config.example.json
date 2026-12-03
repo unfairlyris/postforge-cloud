@@ -1,0 +1,15 @@
+{
+  "api_origin": "https://YOUR-ACTUAL-WORKER-ORIGIN",
+  "worker_id": "openshorts-win-01",
+  "folders": [
+    {
+      "path": "D:\\AI-CLIPPER\\YOUR-CONFIRMED-FINAL-FOLDER",
+      "recursive": false
+    }
+  ],
+  "scan_seconds": 30,
+  "stable_seconds": 120,
+  "heartbeat_seconds": 30,
+  "max_file_bytes": 80000000,
+  "allow_upload": false
+}

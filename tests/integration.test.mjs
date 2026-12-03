@@ -546,3 +546,23 @@ test('opt-in schedule limits: atomic capacity, same-target spacing, CSV dates an
  assert.equal((await post(route,{enabled:false,dailyCap:2,accountCap:2,gapMinutes:30})).status,200);
  assert.equal((await post('/api/draft',d)).status,200);
 });
+
+test('scoped Windows agent: identity isolation, no storage, rotation and revocation',async()=>{
+ const {e,db}=setup(),env={...e,MEDIA:undefined},path='/api/studio/agents';
+ const enroll=id=>call(env,path,{method:'POST',data:{action:'enroll',id,label:'Windows',confirm:true}});
+ assert.equal((await call(env,path,{auth:null})).status,401);
+ assert.equal((await call(env,path,{method:'POST',headers:{origin:'https://evil.example'},data:{action:'enroll',id:'win1',label:'Windows',confirm:true}})).status,403);
+ const a=await(await enroll('win1')).json(),b=await(await enroll('win2')).json();
+ assert.match(a.token,/^pfa_[A-Za-z0-9_-]{43}$/);assert.notEqual(a.token,b.token);
+ const heartbeat=(token,id='win1')=>call(env,'/api/v1/agent/heartbeat',{auth:null,method:'POST',headers:{authorization:'Bearer '+token},data:{id,state:'blocked_storage',version:'0.7.0',counts:{blocked_storage:2},ffprobe:true,path:'do-not-store'}});
+ assert.equal((await heartbeat(a.token,'win2')).status,401);assert.equal((await heartbeat(e.WORKER_TOKEN)).status,401);
+ const res=await heartbeat(a.token);assert.equal(res.status,200);assert.equal((await res.json()).storageEnabled,false);
+ const list=await(await call(env,path)).json();assert.equal(list.rows[0].report.counts.blocked_storage,2);assert.equal(list.rows[0].report.path,undefined);assert.equal(list.rows[0].digest,undefined);
+ assert.equal(JSON.stringify(list).includes(a.token),false);assert.equal(db.prepare("SELECT value FROM settings WHERE key='studio:agent:win1'").get().value.includes(a.token),false);
+ for(const route of ['/api/v1/posts','/api/state'])assert.equal((await call(env,route,{auth:null,headers:{authorization:'Bearer '+a.token}})).status,401);
+ assert.equal((await call(env,'/api/v1/worker/upload',{auth:null,method:'POST',headers:{authorization:'Bearer '+a.token}})).status,401);
+ const rotated=await(await enroll('win1')).json();assert.equal((await heartbeat(a.token)).status,401);assert.equal((await heartbeat(rotated.token)).status,200);
+ assert.equal((await call(env,path,{method:'POST',data:{action:'revoke',id:'win1',confirm:true}})).status,200);
+ assert.equal((await heartbeat(rotated.token)).status,401);assert.equal((await heartbeat(b.token,'win2')).status,200);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM media').get().n,0);assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,0);
+});

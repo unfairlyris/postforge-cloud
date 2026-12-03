@@ -1,0 +1,95 @@
+import importlib.util
+import json
+import pathlib
+import tempfile
+import unittest
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location("agent", pathlib.Path(__file__).parents[1] / "connectors" / "windows-agent.py")
+agent = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(agent)
+
+class AgentTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = pathlib.Path(self.tmp.name)
+        self.root = self.base / "finished"
+        self.root.mkdir()
+        self.file = self.root / "clip.mp4"
+        self.file.write_bytes(b"x" * 20)
+        self.cfg = {"roots": [(self.root, False)], "stable": 30, "max": 100}
+        self.db = agent.connect(self.base / "queue.sqlite")
+    def tearDown(self):
+        self.db.close()
+        self.tmp.cleanup()
+    def test_discovery_restart_and_pause(self):
+        agent.scan(self.db, self.cfg, now=100)
+        self.assertEqual(agent.counts(self.db)["stabilizing"], 1)
+        self.db.close()
+        self.db = agent.connect(self.base / "queue.sqlite")
+        agent.scan(self.db, self.cfg, now=131, probe_fn=lambda p: {"width": 1080})
+        self.assertEqual(agent.counts(self.db)["blocked_storage"], 1)
+        agent.scan(self.db, self.cfg, storage=True, now=132)
+        self.assertEqual(agent.counts(self.db)["ready"], 1)
+        self.db.execute("INSERT INTO control VALUES('paused','1')")
+        self.db.commit()
+        self.file.write_bytes(b"y" * 25)
+        agent.scan(self.db, self.cfg, now=133)
+        self.assertEqual(agent.counts(self.db)["ready"], 1)
+        self.db.execute("DELETE FROM control")
+        self.db.commit()
+        agent.scan(self.db, self.cfg, now=134)
+        self.assertEqual(agent.counts(self.db)["stabilizing"], 1)
+        self.assertEqual(self.file.read_bytes(), b"y" * 25)
+    def test_changing_file_and_missing_probe(self):
+        agent.scan(self.db, self.cfg, now=100)
+        def changing(p):
+            p.write_bytes(b"z" * 30)
+            return {"width": 1080}
+        agent.scan(self.db, self.cfg, now=131, probe_fn=changing)
+        self.assertEqual(agent.counts(self.db)["stabilizing"], 1)
+        agent.scan(self.db, self.cfg, now=132)
+        agent.scan(self.db, self.cfg, now=163, probe_fn=lambda p: None)
+        self.assertEqual(agent.counts(self.db)["needs_review"], 1)
+        self.assertTrue(self.file.exists())
+        with patch.object(agent.shutil, "which", return_value=None):
+            self.assertIsNone(agent.probe(self.file))
+    def test_links_and_recursion(self):
+        nested = self.root / "sub"
+        nested.mkdir()
+        (nested / "nested.mp4").write_bytes(b"x"*20)
+        (self.root / "temp.part.mp4").write_bytes(b"x"*20)
+        outside = self.base / "outside.mp4"
+        outside.write_bytes(b"x"*20)
+        try:
+            (self.root / "escape.mp4").symlink_to(outside)
+        except OSError:
+            pass
+        self.assertEqual(list(agent.candidates(self.cfg["roots"])), [self.file.resolve()])
+        self.assertEqual(set(agent.candidates([(self.root, True)])), {self.file.resolve(), (nested/"nested.mp4").resolve()})
+    def test_config_upload_disabled(self):
+        p = self.base / "config.json"
+        data = {"api_origin":"https://example.test","worker_id":"test","folders":[{"path":str(self.root)}]}
+        p.write_text(json.dumps(data))
+        self.assertEqual(agent.config(p)["id"], "test")
+        p.write_text(json.dumps({**data,"allow_upload":True}))
+        with self.assertRaises(ValueError):
+            agent.config(p)
+    def test_report_contains_only_counts(self):
+        class Reply:
+            def __enter__(self): return self
+            def __exit__(self,*args): pass
+            def read(self,n): return b'{"ok":true,"storageEnabled":false}'
+        class Opener:
+            def open(inner,req,timeout):
+                self.assertEqual(req.full_url,"https://example.test/api/v1/agent/heartbeat")
+                d=json.loads(req.data)
+                self.assertNotIn(str(self.root),req.data.decode())
+                self.assertEqual(d["id"],"test")
+                return Reply()
+        agent.scan(self.db,self.cfg,now=100)
+        with patch.object(agent.urllib.request,"build_opener",return_value=Opener()):
+            self.assertFalse(agent.report({"origin":"https://example.test","id":"test"},self.db,"private")["storageEnabled"])
+
+if __name__ == "__main__":
+    unittest.main()
