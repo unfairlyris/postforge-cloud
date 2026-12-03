@@ -1,6 +1,6 @@
-# PostForge Cloud / 0.2.0
+# PostForge Cloud / 0.3.0
 
-**Studio extension:** see [STUDIO-API.md](docs/STUDIO-API.md) for current capabilities, read-only API keys, worker heartbeat, YouTube statistics and known limitations. Automatic cleanup now defaults OFF unless enabled by the owner. Legacy setup instructions below remain relevant.
+**Studio extension:** see [STUDIO-API.md](docs/STUDIO-API.md) for current capabilities, read-only API keys, worker heartbeat, YouTube statistics and known limitations. Automatic cleanup defaults OFF unless enabled by the owner. v0.3.0 adds bulk operations, draft-generating rules, drag-and-drop planner, optional AI Studio and YouTube Analytics, metadata backup/limited restore, dark theme, and an optional folder watcher. Legacy setup instructions below remain relevant.
 
 Private single-owner studio. Cloud migration of PostForge v8.1: keeps the original icon and workflow (media, review, scheduled posts, publishing), replaces local Python/SQLite/DPAPI with Workers/D1/AES-GCM. The public legal site remains at https://unfairlyris.github.io/postforge/. The private UI is an interim functional workspace, not the final visual direction.
 

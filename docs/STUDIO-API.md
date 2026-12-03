@@ -32,3 +32,14 @@ https://developers.google.com/youtube/v3/docs/videos/list
 
 ## Composer and planner update
 Monthly/weekly planner and per-platform agenda filtering. Composer supports separate title and caption per selected platform; blank overrides use common metadata. Queue CSV exports loaded/filtered records only (not complete database). All platform metadata is still subject to adapter support and account permissions.
+
+## 0.3.0 additions
+- Bulk approve/reject/cancel/schedule, max 25 records; per-record results, rights confirmation and explicit audience for new drafts. Drag scheduled/manual cards to a date in the planner; confirmation required.
+- Active workflow rules create up to 5 private drafts per execution, for approved media with no active post. First matching rule wins. Cron checks every five minutes while scheduler is enabled and storage is bound. Owner can run rule manually. Drafts never auto-publish; review rights and audience before scheduling.
+- JSON backup pages: 100 records per category; no tokens or media binaries. Restore only new ideas/templates (max 25), never overwrite or restore scheduled jobs. Not a disaster-recovery backup.
+- AI Studio uses optional Worker secret OPENAI_API_KEY and variable OPENAI_MODEL. Calls https://api.openai.com/v1/responses only on explicit owner request; charges may apply. No provider enabled automatically. Review generated metadata before publishing.
+- YouTube Analytics: enable YouTube Analytics API in Google project, set ENABLE_YOUTUBE_ANALYTICS=1, reconnect YouTube for yt-analytics.readonly scope. Reports are channel-wide, daily 7/30/90 days; no fabricated metrics. https://developers.google.com/youtube/analytics/reference/reports/query
+- Dark theme stored in browser. TikTok/Meta, multi-account, actual backup of media, and automated render hook remain incomplete.
+
+### Optional OpenShorts folder watcher
+Run `python connectors/watch-output.py <finished-output-directory>` on the compute host with `POSTFORGE_API_URL` and `POSTFORGE_WORKER_TOKEN` set privately. Requires curl. Watches top-level MP4 files only; use an explicitly selected finished-output folder. Existing finished files are eligible, and size/mtime must remain unchanged for 120s by default. Receipts persist locally. Never deletes source media; retry on next scan. This is a separate process, not a render hook, and cannot run when the compute host is off. Test with a dedicated folder first.
