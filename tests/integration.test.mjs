@@ -166,3 +166,49 @@ test('opt-in preupload, pause, matching remote schedule and job history',async()
  db.prepare('UPDATE posts SET due=?,next_try=0').run(Math.floor(Date.now()/1000)-1);ytPrivacy='public';await tick(e);assert.equal(db.prepare('SELECT state FROM posts').get().state,'published');assert.equal(uploads,previous+1);
  }finally{ytMode='processed';ytPrivacy='private';remotePublishAt=null}
 });
+
+test('Meta OAuth, explicit public opt-in, private R2 upload, verification and ambiguity guard',async()=>{
+ const previous=globalThis.fetch;let igPublished=false,fbPublished=false,failPublish=false,finishes=0,uploadsMeta=0;
+ globalThis.fetch=async(url,opts={})=>{const u=new URL(String(url));if(u.hostname==='rupload.facebook.com'){assert.match(opts.headers.Authorization,/^OAuth page-token$/);assert.equal((await new Response(opts.body).arrayBuffer()).byteLength,100);uploadsMeta++;return js({success:true})}
+ if(u.hostname!=='graph.facebook.com')return previous(url,opts);
+ const p=u.pathname.replace('/v27.0/','');
+ if(p==='oauth/access_token')return js({access_token:'user-token'});
+ if(p==='me/accounts')return js({data:[{id:'123',name:'Page A',access_token:'page-token',instagram_business_account:{id:'456',username:'ig_a'}}]});
+ assert.equal(opts.headers.Authorization,'Bearer page-token');
+ if(p==='me')return js({id:'123',name:'Page A',instagram_business_account:{id:'456',username:'ig_a'}});
+ if(p==='456/media'){assert.equal(opts.body.get('upload_type'),'resumable');return js({id:'789',uri:'https://rupload.facebook.com/ig-api-upload/v27.0/789'})}
+ if(p==='789')return js({status_code:igPublished?'PUBLISHED':'FINISHED'});
+ if(p==='456/media_publish'){finishes++;if(failPublish)throw Error('ambiguous');igPublished=true;return js({id:'890'})}
+ if(p==='123/video_reels'){if(opts.body.get('upload_phase')==='start')return js({video_id:'991',upload_url:'https://rupload.facebook.com/video-upload/v27.0/991'});finishes++;assert.equal(opts.body.get('video_state'),'PUBLISHED');fbPublished=true;return js({success:true})}
+ if(p==='991')return js({status:{publishing_phase:{publish_status:fbPublished?'published':'draft'}}});
+ throw Error('Unexpected Meta endpoint: '+p);
+ };
+ try{
+ for(const platform of ['instagram','facebook','instagram']){
+  const {e,db}=setup();Object.assign(e,{META_APP_ID:'1234',META_APP_SECRET:'app-secret',META_LOGIN_CONFIG_ID:'1235',META_GRAPH_VERSION:'v27.0'});
+  failPublish=platform==='instagram'&&igPublished;
+  assert.equal((await call(e,'/api/studio/meta',{auth:null})).status,401);
+  const start=await call(e,'/api/studio/meta/start',{method:'POST',data:{}});assert.equal(start.status,200);
+  const state=new URL((await start.json()).url).searchParams.get('state');
+  assert.equal((await call(e,'/api/studio/meta/callback?code=x&state=bad')).status,403);
+  assert.equal((await call(e,'/api/studio/meta/callback?code=x&state='+state)).status,303);
+  assert.equal((await call(e,'/api/studio/meta/callback?code=x&state='+state)).status,403);
+  const candidates=await(await call(e,'/api/studio/meta/candidates')).json();assert.equal(candidates.pages[0].igId,'456');assert.ok(!JSON.stringify(candidates).includes('page-token'));
+  assert.equal((await call(e,'/api/studio/meta/connect',{method:'POST',data:{pageId:'123',platform,confirm:true}})).status,200);
+  const target=platform+':'+(platform==='instagram'?'456':'123');
+  assert.ok(!db.prepare('SELECT value FROM oauth WHERE key=?').get('meta:'+target).value.includes('page-token'));
+  const m=await(await upload(e)).json();await call(e,'/api/review',{method:'POST',data:{id:m.id,state:'approved'}});
+  assert.equal((await call(e,'/api/schedule',{method:'POST',data:{...schedule(m.id,[platform]),privacy:'public'}})).status,200);
+  const p=db.prepare('SELECT * FROM posts').get();assert.equal(p.state,'manual');
+  assert.equal((await call(e,'/api/studio/meta/enable',{method:'POST',data:{id:p.id,target,confirm:false}})).status,400);
+  assert.equal((await call(e,'/api/studio/meta/enable',{method:'POST',data:{id:p.id,target,confirm:true}})).status,200);
+  assert.equal((await call(e,'/api/studio/meta/disconnect',{method:'POST',data:{target,confirm:true}})).status,409);
+  assert.equal((await call(e,'/api/draft',{method:'POST',data:{...schedule(m.id,[platform]),id:p.id,privacy:'public',action:'save',mode:'now'}})).status,409);
+  await call(e,'/api/scheduler',{method:'POST',data:{paused:false}});
+  const before=finishes,transfer=uploadsMeta;
+  for(let i=0;i<7;i++){db.exec('UPDATE posts SET next_try=0');await tick(e)}
+  const result=db.prepare('SELECT * FROM posts').get();assert.equal(result.state,failPublish?'review':'published');assert.equal(finishes,before+1);assert.equal(uploadsMeta,transfer+1);
+  if(failPublish)assert.equal((await call(e,'/api/post/action',{method:'POST',data:{id:p.id,action:'retry',confirm:true}})).status,409);
+ }
+ }finally{globalThis.fetch=previous}
+});

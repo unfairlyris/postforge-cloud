@@ -33,6 +33,8 @@ Implementation slice 03B (0.4.2): additional YouTube channels with independent e
 
 Implementation slice 03C (0.4.3): D1-backed bounded dispatcher, account-local pause, explicitly enabled public pre-upload via YouTube publishAt, remote schedule verification, categorized retries and retry-after, review/dead-letter, per-post bounded audit timeline, overdue indicators. No new binding or billing; default one job per tick, optional two sequential jobs via PUBLISH_JOBS_PER_TICK=2 (not parallel or benchmarked). Local pause cannot cancel a provider schedule; edits and reschedules blocked while preupload enabled. No Cloudflare Queue provisioned. 03D–03F and full load/production verification pending.
 
+Implementation slice 03D (0.4.4): Facebook Login for Business, explicit selection of returned Pages and linked professional Instagram accounts, encrypted Page token vault, opt-in per public manual job, immutable targets, direct R2 binary upload, staged processing/publish verification and conservative review on ambiguity. No new binding, no public R2 URL. Provider permission and live test pending. No automatic activation of legacy manual jobs. No Meta automatic retry or remote cancellation/reconciliation UI yet. 03E/03F pending.
+
 ## Batch 04 — Professional content studio (0.6)
 Visual: two-column composer with platform tabs, vertical preview, counters, validation summary; media grid/list, search/filter, collection navigation, details drawer; presets and ideas.
 Function: cloud autosave + revision conflict, platform-specific settings supported by actual adapters, reusable presets, duplicate draft safely, direct upload/approval flow, library pagination, tags/collections, ffprobe metadata, thumbnail/sidecar, upload progress/resume, retention and recycle bin.
