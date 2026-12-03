@@ -172,3 +172,6 @@ No new HTTP endpoint or permission. Existing heartbeat transfer_review count is 
 
 
 0.7.23: workflow durableCron:true is valid only for approved_scan with migration 0004. Cron creates at most one durable job per selected workflow scan using a deterministic ID derived from exact workflow and media snapshot; no repeat until snapshot changes, including cancelled jobs. Job API exposes automatic boolean. Default legacy scan remains unchanged; explicit Run/dry run still supported. Capacity exhaustion retains cursor. No provider side effects.
+
+
+0.7.24: migration 0005 enables POST jobs/approvals {id,action:'archive',confirm:true} for terminal records only. Archive marker does not delete or mutate original result. GET view=live|archive (live default) returns archiveReady, archived, archivedTotal, capacity (200 live, 2000 archive), pagination offset increments of 50. Archived jobs cannot retry; replay remains idempotent. No automatic purge.

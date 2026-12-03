@@ -163,3 +163,6 @@ Agent retry and diagnostics hardening: jitter and bounded Retry-After, redacted 
 
 
 06I.3b (0.7.23): opt-in durableCron for approved_scan, using migration 0004 and existing queue. Each round-robin scan examines at most ten approved media and enqueues at most one new actionable exact definition/media snapshot. Deterministic request IDs retain cancellation/replay protection; full queue retains cursor. Existing scan execution remains default. Job tick executes under existing lease/pause/storage guard with automatic run evidence. No publish, no new migration, no second engine. 200 record cap still requires retention design. Tests cover schema gate, cancellation, replay and expired lease recovery.
+
+
+06J.3 (0.7.24): optional additive migration 0005 adds archive markers for terminal workflow jobs/approvals. Original records and deterministic IDs retained (replay/cancellation protection intact), archive frees live 200-record capacity, archive limited to 2000 per kind; no automatic deletion. Active records cannot archive; archived failures cannot retry. Existing record dialogs add archive view/pagination/export and explicit archive actions. Without migration legacy capacity behavior remains. Production migration not applied.
