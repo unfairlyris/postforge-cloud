@@ -187,3 +187,6 @@ Agent retry and diagnostics hardening: jitter and bounded Retry-After, redacted 
 
 
 04R.7 / 05R.7a (0.7.31): update isolated bulk test fixture for new timezone read; Chromium edit-workspace acceptance exercises baseline, autosave, reload, mandatory rights, conflict and explicit apply. No live job modified. DST integration already passed in 0.7.30; full regression required.
+
+
+04R.8 / 03R.7 (0.7.32): explicit gated YouTube SRT/VTT delivery to verified published videos. ENABLE_YOUTUBE_CAPTIONS default absent/off; opt-in requests youtube.force-ssl on reconnect. Captions.list preflight and matching channel/video evidence, durable intent before multipart captions.insert, no automatic replay/replace/delete; acknowledged receipt separate from serving status. Read-only check of ambiguous track records marks found_unverified rather than assuming content identity. Auto cleanup skips pending YouTube subtitle media only when enabled; manual deletion remains explicit. Meta/TikTok subtitle delivery not implemented; use burned-in/manual alternatives. No production flag or OAuth changes applied. Official API: https://developers.google.com/youtube/data/reference/rest/v3/captions/insert and /list. Mock integration required.

@@ -994,3 +994,27 @@ test('workspace IANA timezone: DST bounds and ambiguous wall times, capacity and
  const {scheduleGuard}=await import('../src/schedule-policy.js');const g=scheduleGuard(start,'instagram','legacy','',tz);assert.equal(db.prepare('SELECT '+g.sql+' AS ok').get(...g.args).ok,1);
  db.prepare("UPDATE settings SET value=? WHERE key='studio:prefs'").run(JSON.stringify({timezone:'Asia/Jakarta'}));assert.equal(db.prepare('SELECT '+g.sql+' AS ok').get(...g.args).ok,0);
 });
+
+
+test('gated YouTube subtitle delivery: explicit scope, pinned video, durable intent, receipt and no replay',async()=>{
+ const {e,db}=setup(),now=Math.floor(Date.now()/1000),path='/api/studio/job/subtitle';
+ const start=await call(e,'/api/oauth/start',{method:'POST',data:{}});const auth=new URL((await start.json()).url);assert.ok(!auth.searchParams.get('scope').includes('youtube.force-ssl'));
+ const enabled={...e,ENABLE_YOUTUBE_CAPTIONS:'1'};const oauth=await call(enabled,'/api/oauth/start',{method:'POST',data:{}}),u=new URL((await oauth.json()).url);assert.ok(u.searchParams.get('scope').includes('youtube.force-ssl'));assert.equal((await call(enabled,'/api/oauth/callback?code=x&state='+u.searchParams.get('state'))).status,303);
+ let calls=0,track=null,ambiguous=false,remote='test-video';const previous=globalThis.fetch;
+ enabled.PF_FETCH=async(url,opts={})=>{const s=String(url);if(s.includes('/youtube/v3/captions?'))return js({items:track?[track]:[]});if(s.includes('/upload/youtube/v3/captions?')){calls++;assert.equal(opts.method,'POST');assert.match(opts.headers['content-type'],/multipart\/related/);assert.ok(opts.body.includes('Caption text'));const snippet=JSON.parse(opts.body.split('\r\n')[3]).snippet;track={id:'caption-track',snippet:{...snippet,status:'serving'}};if(ambiguous)throw Error('network');return js(track)}return previous(url,opts)};
+ for(let i=0;i<2;i++){
+ const id='sub-p'+i,m='sub-m'+i;db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES(?,?,?,?,?,?)").run(m,'clip.mp4',100,'approved',now,'worker');
+ db.prepare("INSERT INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated,remote_id) VALUES(?,?,?,?,?,?,?,?,?,?)").run(id,m,'youtube','Clip','','private',now,'published',now,remote);
+ db.prepare("INSERT INTO settings(key,value) VALUES(?,?)").run('studio:remote:'+id,JSON.stringify({state:'published',remoteId:remote,channelId:'UC_mock_channel'}));
+ db.prepare("INSERT INTO settings(key,value) VALUES(?,?)").run('studio:asset:'+m,JSON.stringify({subtitle:{name:'clip.srt',format:'srt',content:'1\n00:00:00,000 --> 00:00:01,000\nCaption text'}}));
+ const post=(data,env=enabled)=>call(env,path,{method:'POST',data:{id,action:'deliver',language:'id',confirm:true,...data}});
+ assert.equal((await post({},e)).status,503);assert.equal((await call(enabled,path+'?id='+id,{auth:null})).status,401);
+ assert.equal((await post({confirm:false})).status,400);
+ track=null;ambiguous=i===1;
+ const before=calls,r=await post({});assert.equal(r.status,ambiguous?502:200);
+ assert.equal(calls,before+1);
+ const replay=await(await post({})).json();assert.equal(replay.record.state,ambiguous?'intent':'acknowledged');assert.equal(calls,before+1);
+ const check=await(await post({action:'check'})).json();assert.equal(check.record.state,ambiguous?'found_unverified':'acknowledged');assert.equal(check.record.trackId,'caption-track');assert.equal(calls,before+1);
+ assert.equal(db.prepare('SELECT state FROM posts WHERE id=?').get(id).state,'published');
+ }
+});

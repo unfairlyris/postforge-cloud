@@ -26,7 +26,7 @@ export async function studio(req,e,x){
  const u=new URL(req.url),p=u.pathname,method=req.method;
  if(p==='/api/studio'&&method==='GET'){
   const [ideas,templates,metadata,rules,workers,keys,prefs,yt,counts,mediaCounts,account,accounts,meta,tiktok]=await Promise.all([...['idea','template','metadata','rule','worker','key'].map(k=>list(e,x,k)),get(e,x,prefix+'prefs'),get(e,x,prefix+'youtube'),x.all(e,"SELECT platform,state,COUNT(*) AS total FROM posts GROUP BY platform,state"),x.all(e,"SELECT state,COUNT(*) AS total FROM media GROUP BY state"),x.channelBinding(e),x.accountList(e),metaSnapshot(e,x),tiktokSnapshot(e,x)]);
-  return {ideas,templates,metadata,rules,workers,keys:keys.map(({id,label,created})=>({id,label,created})),prefs:prefs||{cleanup:false,timezone:'Asia/Jakarta',dailyTarget:3},youtube:yt,account,accounts,meta,tiktok,counts,mediaCounts,storage:!!e.MEDIA,aiConfigured:!!(e.OPENAI_API_KEY&&e.OPENAI_MODEL),analyticsConfigured:e.ENABLE_YOUTUBE_ANALYTICS==='1',version:'0.7.31'};
+  return {ideas,templates,metadata,rules,workers,keys:keys.map(({id,label,created})=>({id,label,created})),prefs:prefs||{cleanup:false,timezone:'Asia/Jakarta',dailyTarget:3},youtube:yt,account,accounts,meta,tiktok,counts,mediaCounts,storage:!!e.MEDIA,aiConfigured:!!(e.OPENAI_API_KEY&&e.OPENAI_MODEL),analyticsConfigured:e.ENABLE_YOUTUBE_ANALYTICS==='1',youtubeCaptionsConfigured:e.ENABLE_YOUTUBE_CAPTIONS==='1',version:'0.7.32'};
  }
  if(['/api/studio/schedule-policy','/api/studio/planner/missed','/api/studio/planner/import-preview'].includes(p))return schedulePolicy(req,e,x,u);
  if(p==='/api/studio/recurring'||p==='/api/studio/recurring/next')return recurringRoute(req,e,x,u);
@@ -36,7 +36,7 @@ export async function studio(req,e,x){
  if(p==='/api/studio/library'||p.startsWith('/api/studio/library/'))return libraryRoute(req,e,x,u);
  if(['/api/studio/publishing-monitor','/api/studio/publishing-limit'].includes(p))return monitorRoute(req,e,{...x,metaSnapshot,tiktokSnapshot},u);
  if(['/api/studio/center','/api/studio/notifications','/api/studio/jobs'].includes(p))return centerRoute(req,e,x,u);
- if(['/api/studio/account/pause','/api/studio/job/preupload','/api/studio/job/history'].includes(p))return publishingRoute(req,e,x,u);
+ if(['/api/studio/account/pause','/api/studio/job/preupload','/api/studio/job/history','/api/studio/job/subtitle'].includes(p))return publishingRoute(req,e,x,u);
  if(p==='/api/studio/account/verify'&&method==='POST'){const d=await x.body(req);const {account}=await x.accountAccess(e,d.accountId||'legacy',true);return account;}
  if(p==='/api/studio/ai'&&method==='POST'){
   const d=await x.body(req);if(d.confirm!==true)throw x.error('Konfirmasi pengiriman data ke AI wajib.');
