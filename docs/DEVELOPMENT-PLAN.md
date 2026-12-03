@@ -157,3 +157,6 @@ Agent retry and diagnostics hardening: jitter and bounded Retry-After, redacted 
 
 
 06G.2b (0.7.21 cloud / 0.7.6 agent): explicit local recover_expired (default false) requests restart of an expired same-agent/same-manifest locked multipart upload. Verified completed receipt reconciles first; existing mismatched object or unconfirmed abort fails closed. Confirmed abort resets parts and expiry under same reservation, creates replacement multipart; no local file or completed object deletion. Existing browser/owner flows unchanged. Regression covers default denial, mismatched object and successful reset. Actual R2/host acceptance pending.
+
+
+04R.6 (0.7.22): existing-post edit scratch autosave using the existing cloud workspace store. Immutable post/media/platform/account and exact baseline (title/caption/privacy/due/state/updated/audience); explicit apply checks baseline plus same-transaction CAS and existing remote/lease/media guards. Autosave never updates posts. Existing workspaces unaffected. No new page, migration or provider call. Browser edit-workspace acceptance remains pending; backend regression covers same-second conflict and immutable binding.

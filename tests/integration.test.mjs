@@ -870,3 +870,24 @@ test('multi-action path: sequential drafts, duplicate platform rejection, dry-ru
  const approved=(await(await post('/approvals',{id:pending.id,action:'approve',confirm:true})).json()).approval;assert.equal(approved.result.created,3);
  assert.equal(db.prepare("SELECT COUNT(*) n FROM posts WHERE privacy='private' AND state='draft'").get().n,6);
 });
+
+test('edit scratch autosave never modifies posts; exact baseline protects same-second edits',async()=>{
+ const {e,db}=setup(),now=Math.floor(Date.now()/1000),path='/api/studio/cloud-drafts';
+ db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES(?,?,?,?,?,?)").run('edit-m','clip.mp4',100,'approved',now,'worker');
+ db.prepare("INSERT INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated) VALUES(?,?,?,?,?,?,?,?,?)").run('edit-p','edit-m','instagram','Original','Old','private',now,'draft',now);
+ const base={title:'Original',caption:'Old',privacy:'private',due:now,updated:now,state:'draft',made_for_kids:0};
+ const snapshot={postId:'edit-p',base,mediaId:'edit-m',accountId:'legacy',platforms:['instagram'],title:'Edited',caption:'New',privacy:'private',mode:'draft',scheduled:'',madeForKids:false};
+ const save=(revision,s=snapshot,id='edit-scratch')=>call(e,path,{method:'POST',data:{action:'save',id,revision,snapshot:s}});
+ assert.equal((await save(0)).status,200);
+ assert.equal(db.prepare("SELECT title FROM posts WHERE id='edit-p'").get().title,'Original');
+ assert.equal((await save(1,{...snapshot,base:{...base,title:'Other'}})).status,409);
+ assert.equal((await save(1,{...snapshot,title:'Edited again'})).status,200);
+ const detail=await(await call(e,path+'/detail?id=edit-scratch')).json();assert.equal(detail.snapshot.postId,'edit-p');assert.deepEqual(detail.snapshot.base,base);
+ const apply=()=>call(e,'/api/draft',{method:'POST',data:{...schedule('edit-m',['instagram']),action:'save',mode:'draft',id:'edit-p',title:'Edited',expected:base}});
+ db.prepare("UPDATE posts SET caption='Other device' WHERE id='edit-p'").run();
+ assert.equal((await apply()).status,409);
+ assert.equal((await save(0,snapshot,'stale-copy')).status,409);
+ db.prepare("UPDATE posts SET caption='Old' WHERE id='edit-p'").run();
+ assert.equal((await apply()).status,200);assert.equal(db.prepare("SELECT title FROM posts WHERE id='edit-p'").get().title,'Edited');
+ assert.equal((await apply()).status,409);
+});
