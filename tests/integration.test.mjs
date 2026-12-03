@@ -803,4 +803,11 @@ test('durable workflow jobs: migration gate, replay, pause, expired lease, cance
  assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,2);
  const list=await(await call(e,path+'/jobs')).json();assert.equal(list.active,0);assert.equal(list.total,4);
  assert.ok(list.rows.every(j=>j.claim===undefined&&j.workflow_json===undefined));
+ const detail=await(await call(e,path+'/history/detail?id='+encodeURIComponent(list.rows.find(j=>j.id==='req-a').runId))).json();assert.equal(detail.run.jobId,'req-a');assert.equal(detail.run.definition.nodes[0].caption,'Queued');assert.equal(detail.run.evidence,'atomic');
+ assert.equal((await call(e,path+'/history/detail?id=missing')).status,404);
+ assert.equal((await call(e,path+'/history/detail?id='+encodeURIComponent(detail.run.id),{auth:null})).status,401);
+ assert.equal((await call(e,path+'/jobs?offset=1')).status,400);
+ for(let i=0;i<51;i++)db.prepare("INSERT INTO workflow_jobs(id,workflow_id,revision,media_id,workflow_json,media_json,state,created,updated,next_try) VALUES(?,?,?,?,?,?,'cancelled',?,?,?)").run('page-'+i,'queue-flow',1,'job-a',JSON.stringify(w),'[]',time+i,time+i,time+i);
+ const first=await(await call(e,path+'/jobs')).json(),second=await(await call(e,path+'/jobs?offset=50')).json();assert.equal(first.rows.length,50);assert.equal(first.hasMore,true);assert.equal(second.rows.length,5);assert.equal(second.hasMore,false);assert.equal(first.capacity,200);assert.ok(second.rows.every(r=>!first.rows.some(q=>q.id===r.id)));
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,2);
 });

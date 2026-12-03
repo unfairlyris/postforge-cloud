@@ -23,7 +23,7 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
    else if(p==='/api/studio/workflows/approvals')data={rows:[],pending:0,total:0};
    else if(p==='/api/studio/workflows/validate'){const d=route.request().postDataJSON();data={workflow:{...d.workflow,enabled:false}}}
    else if(p==='/api/studio/workflows/run'){const d=route.request().postDataJSON();data={dryRun:d.dryRun,created:0,results:[{name:'Clip fixture',status:'would_create',steps:[]}]}}
-   else if(p==='/api/studio/workflows/history')data={rows:[]};
+   else if(p==='/api/studio/workflows/history'||p==='/api/studio/workflows/history/detail'){const run={id:'fixture-run',name:'Fixture run',revision:1,at:now,evidence:'atomic',created:1,definition:{trigger:'manual',nodes:[{id:'cond',kind:'source',value:'openshorts'},{id:'draft',kind:'draft',platform:'youtube',caption:'Fixture'}]},results:[{mediaId:'m1',name:'Clip fixture',status:'created',platform:'youtube',steps:[{node:'cond',ok:true,branch:'true'}]}]};data=p.endsWith('/detail')?{run}:{rows:[run]}}
    else if(p==='/api/studio/agents'){if(route.request().method()==='POST'){const d=route.request().postDataJSON();agentRows=[{id:d.id,label:d.label,revoked:false,report:null}];data={id:d.id,token:'pfa_mock_secret',scope:'worker:heartbeat'}}else data={rows:agentRows,storageEnabled:false}}
    else if(p==='/api/studio/center')data={at:now,counts:[{platform:'youtube',state:'review',total:5}],media:[{state:'approved',total:1}],upcoming:[],failures:[post],upcoming24:0,upcoming7:0,completed24:0,dailyTarget:3,workers:[],storage:{enabled:true,used:100,limit:1000},connected:false,paused:true,notifications:[{...notification,read}],unread:read?0:1};
    else if(p==='/api/studio/uploads/start'){const d=route.request().postDataJSON(),id='upload-'+transfers.size;transfers.set(id,{id,size:d.size,offset:0,state:'uploading'});data=transfers.get(id)}
@@ -261,6 +261,13 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  await page.locator('.sidebar [data-go=automation]').click();
  await page.locator('[data-ext=wf-list]').click();
  await page.getByRole('heading',{name:'Visual Workflow Builder',exact:true}).waitFor();
+ await page.locator('[data-ext=wf-history]').click();
+ await page.locator('[data-ext=wf-run-detail]').click();
+ await page.getByRole('heading',{name:'Detail eksekusi workflow',exact:true}).waitFor();
+ await page.getByText('Jejak kondisi (1)',{exact:true}).click();
+ await page.getByText('Sumber video · pass · cabang true · openshorts',{exact:true}).waitFor();
+ await page.locator('[data-ext=wf-history]').click();
+ await page.locator('dialog [data-ext=wf-list]').click();
  await page.locator('[data-ext=wf-jobs]').click();
  await page.getByRole('heading',{name:'Antrean workflow',exact:true}).waitFor();
  await page.locator('dialog [data-ext=wf-list]').click();

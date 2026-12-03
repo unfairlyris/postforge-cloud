@@ -148,3 +148,6 @@ No new HTTP endpoint or permission. Existing heartbeat transfer_review count is 
 
 
 0.7.15: Composer cancel/edit and bulk reschedule reject remote IDs, active sessions, acknowledged offsets and stored remote evidence. CSV preflight matches the lock guard. Single review, draft creation/edit and legacy rule execution reject trash/deleting media. No remote deletion.
+
+
+0.7.16: GET /api/studio/workflows/history/detail?id=RUN_ID returns {run} with same legacy evidence handling as history list. GET jobs/approvals accepts offset=0|50|100|150 and returns rows, offset, hasMore, capacity:200 plus existing counts. Exports use owner-visible records only; no claims or credentials. No automatic deletion.

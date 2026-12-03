@@ -139,3 +139,6 @@ Agent retry and diagnostics hardening: jitter and bounded Retry-After, redacted 
 
 
 03R.3 / 04R.3 / 05R.4 (0.7.15): close legacy Composer and single-review alternate paths by sharing the local remote-evidence guard on cancel/edit/bulk reschedule/preflight and excluding trashed/deleting media on review/new draft/edit/legacy rules. Existing API paths reused, no UI duplication, no provider calls. Regression tests cover alternate-path denial. No remote cancellation or new migration.
+
+
+06J.2b (0.7.16): execution history summary plus detail inspector, original immutable definition, named condition trace and JSON export. Existing approval and queue dialogs gain 50-row pagination and page export, explicit capacity, no new navigation. No automatic prune; 200-record cap remains and archival/retention policy requires a separate implementation. No extra migration or production change.

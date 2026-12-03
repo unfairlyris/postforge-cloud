@@ -87,12 +87,14 @@ async function queueApproval(e,x,id,row,mediaId){
  if(!r||r.workflow_json!==row.value||r.media_json!==snapshot)throw x.error('Batas approval tercapai atau data berubah.',409);
  return {approval:publicApproval(r)};
 }
+function recordOffset(u,x){const n=Number(u.searchParams.get('offset')||0);if(!Number.isSafeInteger(n)||n<0||n>150||n%50!==0)throw x.error('Offset invalid.');return n}
+function historyEvidence(r){if(r.evidence!=='atomic'){r.evidence='legacy';for(const item of r.results||[])if(item.status==='pending')item.status='unknown_legacy'}return r}
 async function approvalRoute(req,e,x,u){
  if(!await approvalReady(e,x))throw x.error('Migration approval belum diterapkan.',503);
  if(req.method==='GET'){
-  const rows=await x.all(e,"SELECT * FROM workflow_approvals ORDER BY CASE WHEN state='pending' THEN 0 ELSE 1 END,created DESC,id DESC LIMIT 50");
+  const offset=recordOffset(u,x),rows=await x.all(e,"SELECT * FROM workflow_approvals ORDER BY CASE WHEN state='pending' THEN 0 ELSE 1 END,created DESC,id DESC LIMIT 51 OFFSET ?",offset);
   const counts=await x.one(e,"SELECT COUNT(*) AS total,SUM(CASE WHEN state='pending' THEN 1 ELSE 0 END) AS pending FROM workflow_approvals");
-  return {rows:rows.map(publicApproval),total:Number(counts.total),pending:Number(counts.pending||0)};
+  return {rows:rows.slice(0,50).map(publicApproval),total:Number(counts.total),pending:Number(counts.pending||0),offset,hasMore:rows.length>50,capacity:200};
  }
  if(req.method!=='POST')throw x.error('Not found.',404);
  const d=await x.body(req);if(!valid(d.id)||d.confirm!==true||!['approve','reject'].includes(d.action))throw x.error('Konfirmasi approval wajib.');
@@ -113,12 +115,12 @@ async function approvalRoute(req,e,x,u){
 const jobsReady=async(e,x)=>!!await x.one(e,"SELECT name FROM sqlite_master WHERE type='table' AND name='workflow_jobs'");
 const jobPublic=r=>({id:r.id,workflowId:r.workflow_id,revision:r.revision,mediaId:r.media_id,name:parse(r.workflow_json).name,state:r.state,attempts:r.attempts,retries:r.retries,created:r.created,updated:r.updated,nextTry:r.next_try,leaseUntil:r.lease_until,error:r.error,runId:r.run_id,result:r.result_json?parse(r.result_json):null});
 const jobClaimGuard="EXISTS(SELECT 1 FROM workflow_jobs WHERE id=? AND state='running' AND claim=? AND lease_until>?) AND EXISTS(SELECT 1 FROM settings WHERE key='paused' AND value='0')";
-async function jobRoute(req,e,x){
+async function jobRoute(req,e,x,u){
  if(!await jobsReady(e,x))throw x.error('Migration antrean workflow belum diterapkan.',503);
  if(req.method==='GET'){
-  const rows=await x.all(e,"SELECT * FROM workflow_jobs ORDER BY CASE WHEN state IN ('queued','running') THEN 0 ELSE 1 END,created DESC,id DESC LIMIT 50");
+  const offset=recordOffset(u,x),rows=await x.all(e,"SELECT * FROM workflow_jobs ORDER BY CASE WHEN state IN ('queued','running') THEN 0 ELSE 1 END,created DESC,id DESC LIMIT 51 OFFSET ?",offset);
   const counts=await x.one(e,"SELECT COUNT(*) AS total,SUM(CASE WHEN state IN ('queued','running') THEN 1 ELSE 0 END) AS active FROM workflow_jobs");
-  return {rows:rows.map(jobPublic),total:Number(counts.total),active:Number(counts.active||0)};
+  return {rows:rows.slice(0,50).map(jobPublic),total:Number(counts.total),active:Number(counts.active||0),offset,hasMore:rows.length>50,capacity:200};
  }
  if(req.method!=='POST')throw x.error('Not found.',404);
  const d=await x.body(req);if(!valid(d.id)||d.confirm!==true||!['enqueue','cancel','retry'].includes(d.action))throw x.error('Konfirmasi antrean wajib.');
@@ -213,15 +215,19 @@ async function execute(e,x,id,row,dry,mediaId=null,automatic=false,approval=null
 export async function workflowRoute(req,e,x,u){
  const p=u.pathname;
  if(p==='/api/studio/workflows/approvals')return approvalRoute(req,e,x,u);
- if(p==='/api/studio/workflows/jobs')return jobRoute(req,e,x);
+ if(p==='/api/studio/workflows/jobs')return jobRoute(req,e,x,u);
  if(req.method==='GET'&&p==='/api/studio/workflows'){
   const rows=await x.all(e,"SELECT key,value FROM settings WHERE key LIKE 'studio:workflow:%' ORDER BY key LIMIT 30");return {rows:rows.map(r=>({id:r.key.slice(prefix.length),...parse(r.value)})),approvalReady:await approvalReady(e,x),jobsReady:await jobsReady(e,x)};
+ }
+ if(req.method==='GET'&&p==='/api/studio/workflows/history/detail'){
+  const runId=u.searchParams.get('id');if(!valid(runId))throw x.error('Run ID invalid.');
+  const row=await x.one(e,'SELECT value FROM settings WHERE key=?',history+runId);if(!row)throw x.error('Riwayat tidak tersedia.',404);
+  return {run:historyEvidence(parse(row.value))};
  }
  if(req.method==='GET'&&p==='/api/studio/workflows/history'){
   const offset=Number(u.searchParams.get('offset')||0);if(!Number.isSafeInteger(offset)||offset<0||offset>80||offset%20!==0)throw x.error('History offset invalid.');
   const rows=await x.all(e,"SELECT value FROM settings WHERE key LIKE 'studio:workflow-run:%' ORDER BY CAST(json_extract(value,'$.at') AS INTEGER) DESC,key DESC LIMIT 21 OFFSET ?",offset);
-  const runs=rows.slice(0,20).map(r=>parse(r.value)),legacy=runs.filter(r=>r.evidence!=='atomic');
-  for(const r of legacy){r.evidence='legacy';for(const item of r.results)if(item.status==='pending')item.status='unknown_legacy';}
+  const runs=rows.slice(0,20).map(r=>historyEvidence(parse(r.value)));
   return {rows:runs,offset,hasMore:rows.length>20};
  }
  if(req.method!=='POST')throw x.error('Not found.',404);
