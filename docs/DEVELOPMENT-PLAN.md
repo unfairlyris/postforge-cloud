@@ -124,3 +124,6 @@ Agent retry and diagnostics hardening: jitter and bounded Retry-After, redacted 
 
 
 04R.1 (0.7.10): nested virtual collections up to four levels (root depth 0), parent chosen on create, immutable parent, CAS parent existence, rename preserves hierarchy, guarded deletion blocks nonempty subcollection tree and retains media. Existing library filter/drop/assignment shows full path, direct membership counts and explicit direct filter semantics. Single collection membership remains; no physical R2 move, no new page or migration. Regression covers path, depth, delete guard, existing media assignment and browser path display.
+
+
+05R.2 / 06H.3a (0.7.11): existing CSV preview accepts bounded UTF-8 file or pasted two-column quoted CSV, BOM/CRLF, duplicate-ID validation; no schedule writes until existing confirmation. Workflow list adds local duplicate and versioned JSON export/import; import preview owner-authenticated and uses existing server validator, strips unknown fields, no writes, resets enabled=false and local new ID/revision before opening the same editor. Save remains explicit and revision guarded. Existing graph layout preserved. No bulk workflow import, multi-select, durable execution, production provider tests or new resource. Added backend/browser tests.

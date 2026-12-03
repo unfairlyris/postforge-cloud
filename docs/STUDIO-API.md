@@ -133,3 +133,6 @@ No new HTTP endpoint or permission. Existing heartbeat transfer_review count is 
 
 
 0.7.10: collection create accepts parentId (null/root default); returns parentId/depth. Library collection rows add parentId, depth, path; count and collection filter remain direct members only. Parent immutable; maximum depth 3; delete parent with children returns 409. No media deletion.
+
+
+0.7.11: POST /api/studio/workflows/validate accepts {workflow}, validates existing linear/branching schema and returns normalized {workflow} with enabled=false; no writes. UI export format {schema:1,workflow:{name,trigger,enabled:false,nodes,graph?}}; imported/duplicated workflows start unsaved with new IDs. CSV file parsing is client-side; existing import-preview endpoint and confirmed schedule path unchanged.

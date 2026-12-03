@@ -19,6 +19,7 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
    if(p==='/api/state')data={posts:[post,ig,tt],media:[media,freshMedia],audit:[],storageEnabled:true,storageUsed:100,storageLimit:1000,fileLimit:80000000,paused:true};
    else if(p==='/api/studio')data={counts:[{platform:'youtube',state:'review',total:5}],mediaCounts:[{state:'approved',total:1}],version:'0.5.0',accounts:[{accountId:'legacy',title:'Default channel',connected:true},{accountId:'UC_B',title:'Second channel',connected:false}],tiktok:{configured:true,pullReady:true,accounts:[{id:'TT_A',title:'TikTok Test',connected:true,expiresAt:now+86400}]},meta:{configured:true,accounts:[{target:'instagram:456',platform:'instagram',id:'456',title:'IG Test',connected:true,verifiedAt:now}]}};
    else if(p==='/api/studio/workflows'){if(route.request().method()==='POST'){const d=route.request().postDataJSON();flows=[{id:d.id,...d.workflow,revision:d.revision+1}];data=flows[0]}else data={rows:flows}}
+   else if(p==='/api/studio/workflows/validate'){const d=route.request().postDataJSON();data={workflow:{...d.workflow,enabled:false}}}
    else if(p==='/api/studio/workflows/run'){const d=route.request().postDataJSON();data={dryRun:d.dryRun,created:0,results:[{name:'Clip fixture',status:'would_create',steps:[]}]}}
    else if(p==='/api/studio/workflows/history')data={rows:[]};
    else if(p==='/api/studio/agents'){if(route.request().method()==='POST'){const d=route.request().postDataJSON();agentRows=[{id:d.id,label:d.label,revoked:false,report:null}];data={id:d.id,token:'pfa_mock_secret',scope:'worker:heartbeat'}}else data={rows:agentRows,storageEnabled:false}}
@@ -246,7 +247,7 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  await page.getByText('Tidak ada jadwal terlewat.',{exact:true}).waitFor();
  await page.locator('dialog [data-close]').first().click();
  await page.locator('[data-ext=policy-csv]').click();
- await page.locator('#csvscheduleform textarea').fill('post_id,scheduled_wib\ndraft-a,2027-01-15T09:30');
+ await page.locator('#csvscheduleform input[type=file]').setInputFiles({name:'schedule.csv',mimeType:'text/csv',buffer:Buffer.from('\uFEFF"post_id","scheduled_wib"\r\n"draft-a","2027-01-15T09:30"\r\n')});
  await page.locator('#csvscheduleform button[type=submit]').click();
  await page.getByRole('heading',{name:'Preview jadwal CSV',exact:true}).waitFor();
  assert.equal(plannerWrites.length,1);
@@ -285,6 +286,19 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  assert.deepEqual(flows[0].nodes.map(n=>n.kind),['source','draft','draft']);
  assert.ok(flows[0].graph.layout[draftId]);
  assert.equal(flows[0].graph.edges.length,2);assert.equal(flows[0].nodes.length,3);assert.equal(flows[0].nodes.at(-1).platform,'facebook');
+ const original=JSON.parse(JSON.stringify(flows[0]));
+ await page.locator('[data-ext=wf-duplicate]').click();
+ assert.match(await page.locator('#wfeditor input[name=name]').inputValue(),/copy/);
+ assert.equal(await page.locator('#wfeditor input[name=enabled]').isChecked(),false);
+ await page.locator('dialog [data-ext=wf-list]').click();
+ await page.locator('[data-ext=wf-import]').click();
+ await page.locator('#wfimport textarea').fill(JSON.stringify({schema:1,workflow:original}));
+ await page.locator('#wfimport button[type=submit]').click();
+ await page.locator('#wfeditor').waitFor();
+ assert.equal(await page.locator('#wfeditor input[name=enabled]').isChecked(),false);
+ assert.equal(await page.locator('#wfgraph [data-wf-graph-node]').count(),3);
+ assert.deepEqual(flows[0],original);
+ await page.locator('dialog [data-ext=wf-list]').click();
  await page.locator('[data-ext=wf-run]').click();
  await page.locator('#wfrun select[name=mediaId]').selectOption('m1');
  await page.locator('#wfrun input[name=confirm]').check();

@@ -682,4 +682,11 @@ test('branching graph: true/false actions, cycle/unreachable rejection and immut
  const run=await(await post('/run',{id:'branch',dryRun:false,confirm:true})).json();assert.equal(run.created,2);assert.deepEqual(db.prepare('SELECT platform,privacy,state FROM posts ORDER BY platform').all().map(r=>[r.platform,r.privacy,r.state]),[['facebook','private','draft'],['instagram','private','draft']]);
  const saved=(await(await call(e,path+'/history')).json()).rows.find(r=>r.id===run.id);assert.deepEqual(saved.definition.graph,graph);assert.equal(saved.created,2);
  const again=await(await post('/run',{id:'branch',dryRun:false,confirm:true})).json();assert.equal(again.created,0);
+ const before=db.prepare("SELECT COUNT(*) n FROM settings WHERE key LIKE 'studio:workflow:%'").get().n;
+ const preview=await post('/validate',{workflow:{...w,enabled:true,secret:'not retained',nodes:w.nodes.map(n=>({...n,unexpected:'ignore'}))}});
+ assert.equal(preview.status,200);const imported=(await preview.json()).workflow;
+ assert.equal(imported.enabled,false);assert.equal(imported.secret,undefined);assert.equal(imported.nodes[0].unexpected,undefined);assert.deepEqual(imported.graph,w.graph);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM settings WHERE key LIKE 'studio:workflow:%'").get().n,before);
+ assert.equal((await post('/validate',{workflow:{...w,graph:{...graph,entry:'missing'}}})).status,400);
+ assert.equal((await call(e,path+'/validate',{method:'POST',auth:null,data:{workflow:w}})).status,401);
 });

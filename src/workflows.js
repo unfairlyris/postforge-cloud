@@ -107,7 +107,12 @@ export async function workflowRoute(req,e,x,u){
   return {rows:runs,offset,hasMore:rows.length>20};
  }
  if(req.method!=='POST')throw x.error('Not found.',404);
- const d=await x.body(req);if(!valid(d.id))throw x.error('Workflow ID invalid.');
+ const d=await x.body(req);
+ if(p==='/api/studio/workflows/validate'){
+  if(!d.workflow||typeof d.workflow!=='object'||Array.isArray(d.workflow))throw x.error('Workflow invalid.');
+  return {workflow:validate({...d.workflow,enabled:false},x)};
+ }
+ if(!valid(d.id))throw x.error('Workflow ID invalid.');
  const row=await get(e,x,d.id),v=row?parse(row.value):null;
  if(p==='/api/studio/workflows/run'){
   if(!row||typeof d.dryRun!=='boolean'||(!d.dryRun&&d.confirm!==true)||(d.mediaId!=null&&!valid(d.mediaId)))throw x.error('Workflow/run invalid.');
