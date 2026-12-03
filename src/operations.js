@@ -4,42 +4,47 @@ export async function bulk(req,e,x){
  const d=await x.body(req),t=x.now();
  if(!allowedIds(d.ids)||!['approve','reject','cancel','schedule'].includes(d.action)||d.confirm!==true)throw x.error('Pilih 1–25 record dan konfirmasi.');
  if(d.action==='schedule'&&(!Number.isSafeInteger(d.due)||d.due<=t||d.due>t+365*86400||!Number.isInteger(d.interval)||d.interval<0||d.interval>1440||d.due+(d.ids.length-1)*d.interval*60>t+365*86400||d.rights!==true))throw x.error('Jadwal atau hak konten tidak valid.');
- const results=[];
- for(let i=0;i<d.ids.length;i++){
-  const id=d.ids[i];let r;
-  if(d.action==='approve'||d.action==='reject')r=await x.run(e,"UPDATE media SET state=? WHERE id=? AND state='review'",d.action==='approve'?'approved':'rejected',id);
-  else if(d.action==='cancel')r=await x.run(e,"UPDATE posts SET state='cancelled',updated=? WHERE id=? AND state IN ('draft','scheduled','manual') AND lease=0",t,id);
-  else {
-   const p=await x.one(e,"SELECT id,platform,state,media_id FROM posts WHERE id=?",id);
-   if(!p||!['draft','scheduled','manual'].includes(p.state)){results.push({id,ok:false,reason:'Post tidak bisa dijadwalkan'});continue}
-   if(p.state==='draft'&&typeof d.madeForKids!=='boolean'){results.push({id,ok:false,reason:'Konfirmasi audience wajib untuk draft'});continue}
-   if(p.platform==='youtube'&&!await x.one(e,"SELECT key FROM oauth WHERE key='youtube'")){results.push({id,ok:false,reason:'YouTube belum terhubung'});continue}
-   r=await x.run(e,"UPDATE posts SET due=?,state=?,updated=?,made_for_kids=CASE WHEN state='draft' THEN ? ELSE made_for_kids END WHERE id=? AND state=? AND lease=0 AND EXISTS(SELECT 1 FROM media WHERE id=? AND state='approved')",d.due+i*d.interval*60,p.platform==='youtube'?'scheduled':'manual',t,d.madeForKids===true?1:0,id,p.state,p.media_id);
-  }
-  const ok=!!r?.meta?.changes;results.push({id,ok,reason:ok?undefined:'Record berubah atau tidak memenuhi syarat'});
- }
- await x.audit(e,'bulk_'+d.action,String(results.filter(r=>r.ok).length));return {results};
+ // One D1 transaction, conditional updates protect against concurrent review, cancellation, or lease acquisition.
+ const batch=d.ids.map((id,i)=>{
+  if(d.action==='approve'||d.action==='reject')return e.DB.prepare("UPDATE media SET state=? WHERE id=? AND state='review'").bind(d.action==='approve'?'approved':'rejected',id);
+  if(d.action==='cancel')return e.DB.prepare("UPDATE posts SET state='cancelled',updated=? WHERE id=? AND state IN ('draft','scheduled','manual') AND lease=0").bind(t,id);
+  return e.DB.prepare("UPDATE posts SET due=?,state=CASE WHEN platform='youtube' THEN 'scheduled' ELSE 'manual' END,updated=?,made_for_kids=CASE WHEN state='draft' THEN ? ELSE made_for_kids END WHERE id=? AND state IN ('draft','scheduled','manual') AND lease=0 AND (state!='draft' OR ?=1) AND platform IN ('youtube','tiktok','instagram','facebook') AND (platform!='youtube' OR EXISTS(SELECT 1 FROM oauth WHERE key='youtube')) AND EXISTS(SELECT 1 FROM media WHERE media.id=posts.media_id AND media.state='approved')").bind(d.due+i*d.interval*60,t,d.madeForKids===true?1:0,id,typeof d.madeForKids==='boolean'?1:0);
+ });
+ const changed=await e.DB.batch(batch);
+ const results=d.ids.map((id,i)=>{const ok=!!changed[i]?.meta?.changes;return {id,ok,reason:ok?undefined:'Record berubah, media belum approved, akun belum terhubung, atau audience draft belum dikonfirmasi.'}});
+ // Audit is not part of the primary operation; don't report a failed transaction after it committed.
+ try{await x.audit(e,'bulk_'+d.action,String(results.filter(r=>r.ok).length))}catch{console.warn('Bulk audit failed')}
+ return {results};
 }
 const cleanText=(s,max)=>typeof s==='string'?s.trim().slice(0,max):'';
 const match=(r,m,meta)=>m.state==='approved'&&(!r.tag||String(meta?.tags||'').toLowerCase().split(/[,;]+/).map(s=>s.trim()).includes(r.tag.toLowerCase()))&&(!r.minScore||(meta?.score!=null&&meta.score>=r.minScore));
 export async function runRules(e,x,ruleId=null){
- const rules=(await x.all(e,"SELECT key,value FROM settings WHERE key LIKE 'studio:rule:%' ORDER BY key LIMIT 50")).map(r=>({...JSON.parse(r.value),id:r.key.split(':').pop()})).filter(r=>r.enabled===true&&(!ruleId||r.id===ruleId));
- if(!rules.length)return {created:0};
- const rows=await x.all(e,"SELECT m.id,m.name,m.state,s.value AS metadata FROM media m LEFT JOIN settings s ON s.key='studio:metadata:'||m.id WHERE m.state='approved' AND NOT EXISTS(SELECT 1 FROM posts p WHERE p.media_id=m.id AND p.state!='cancelled') ORDER BY m.created DESC LIMIT 25");
- let created=0;
+ const rules=(await x.all(e,"SELECT key,value FROM settings WHERE key LIKE 'studio:rule:%' ORDER BY key LIMIT 50")).flatMap(r=>{try{return [{...JSON.parse(r.value),id:r.key.split(':').pop()}]}catch{return []}}).filter(r=>r.enabled===true&&(!ruleId||r.id===ruleId)&&['youtube','tiktok','instagram','facebook'].includes(r.platform));
+ if(!rules.length)return {created:0,scanned:0};
+ // Round-robin bounded scan. Cursor is per manual rule or shared cron; old/unmatched items cannot permanently starve.
+ const cursorKey='studio:rulecursor:'+(ruleId||'all');
+ const cursor=(await x.one(e,"SELECT value FROM settings WHERE key=?",cursorKey))?.value||'';
+ const rows=await x.all(e,"SELECT m.id,m.name,m.state,s.value AS metadata,(SELECT group_concat(DISTINCT p.platform) FROM posts p WHERE p.media_id=m.id) AS existing FROM media m LEFT JOIN settings s ON s.key='studio:metadata:'||m.id WHERE m.state='approved' AND m.id>? ORDER BY m.id LIMIT 25",cursor);
+ const pending=[];let next=cursor,scanned=0,full=false;
  for(const m of rows){
-  let meta={};try{meta=JSON.parse(m.metadata)||{}}catch{}
+  scanned++;let meta={};try{meta=JSON.parse(m.metadata)||{}}catch{}
+  const existing=new Set(String(m.existing||'').split(','));
   for(const rule of rules){
-   if(!match(rule,m,meta)||!['youtube','tiktok','instagram','facebook'].includes(rule.platform))continue;
+   if(existing.has(rule.platform)||!match(rule,m,meta))continue;
+   if(pending.length>=5){full=true;break}
    const title=cleanText(m.name.replace(/\.[^.]+$/,''),100)||'Untitled clip',caption=cleanText(rule.caption,4500);
-   // A rule only creates reviewable drafts; rights and audience require owner review.
-   const r=await x.run(e,"INSERT OR IGNORE INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated,made_for_kids) SELECT ?,?,?,?,?, 'private',?,'draft',?,0 WHERE EXISTS(SELECT 1 FROM media WHERE id=? AND state='approved') AND NOT EXISTS(SELECT 1 FROM posts WHERE media_id=? AND state!='cancelled')",x.id(),m.id,rule.platform,title,caption,x.now(),x.now(),m.id,m.id);
-   if(r?.meta?.changes){created++;await x.audit(e,'rule_draft_created',m.id)}
-   break;
+   pending.push({media:m.id,platform:rule.platform,stmt:e.DB.prepare("INSERT OR IGNORE INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated,made_for_kids) SELECT ?,?,?,?,?, 'private',?,'draft',?,0 WHERE EXISTS(SELECT 1 FROM media WHERE id=? AND state='approved') AND NOT EXISTS(SELECT 1 FROM posts WHERE media_id=? AND platform=?)").bind(x.id(),m.id,rule.platform,title,caption,x.now(),x.now(),m.id,m.id,rule.platform)});
+   existing.add(rule.platform);
   }
-  if(created>=5)break;
+  if(full)break;
+  next=m.id;
  }
- return {created};
+ // Revisit an unfinished media on the next pass; wrap when reaching the end.
+ if(!full&&rows.length<25)next='';
+ const statements=[...pending.map(p=>p.stmt),e.DB.prepare("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(cursorKey,next)];
+ const result=await e.DB.batch(statements);let created=0;
+ for(let i=0;i<pending.length;i++)if(result[i]?.meta?.changes){created++;try{await x.audit(e,'rule_draft_created',pending[i].media)}catch{console.warn('Rule audit failed')}}
+ return {created,scanned};
 }
 export async function backup(e,x,page){
  const limit=100;const offset=page*limit;

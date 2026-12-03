@@ -43,3 +43,6 @@ Monthly/weekly planner and per-platform agenda filtering. Composer supports sepa
 
 ### Optional OpenShorts folder watcher
 Run `python connectors/watch-output.py <finished-output-directory>` on the compute host with `POSTFORGE_API_URL` and `POSTFORGE_WORKER_TOKEN` set privately. Requires curl. Watches top-level MP4 files only; use an explicitly selected finished-output folder. Existing finished files are eligible, and size/mtime must remain unchanged for 120s by default. Receipts persist locally. Never deletes source media; retry on next scan. This is a separate process, not a render hook, and cannot run when the compute host is off. Test with a dedicated folder first.
+
+## 0.3.1 stabilization
+Bulk operations use a single conditional D1 batch; failed guards are reported per record. Rule execution scans bounded pages via a round-robin cursor, creates private drafts for each matching target with no previous post (including cancelled), and keeps the five-draft limit. Dashboard cards use aggregate DB counts. JSON is bounded to 256 KiB, restore UI splits ide/template records into batches of eight and reports partial progress. This is not a production validation. See DEVELOPMENT-PLAN.md for acceptance gates.
