@@ -142,3 +142,6 @@ No new HTTP endpoint or permission. Existing heartbeat transfer_review count is 
 
 
 0.7.13: planner/import-preview returns advisory:true, policyApplied, and reasons[] per row (locked_or_missing, media_not_approved, account_disconnected, unsupported_platform, daily_cap, target_cap, minimum_spacing). Simulation follows accepted rows in submitted order; no reservation. Local/bulk cancellation rejects existing remote evidence/session/offset. Remote cancellation is not performed.
+
+
+0.7.14: GET /api/studio/workflows reports jobsReady. GET /api/studio/workflows/jobs lists latest 50 with active first, total/active. POST {action:'enqueue',id,workflowId,revision,mediaId,confirm:true} queues manual active non-approval workflow for one approved media; id is idempotency key. Same ID with changed target/revision returns 409. POST {action:'cancel'|'retry',id,confirm:true}; cancel queued or expired lease, retry failed non-stale max twice. Worker claims one job per scheduler tick, 120s lease, three attempts, exact snapshots, private drafts only, atomic result/run settlement. Missing migration returns 503. Scheduler pause/R2 absent prevents execution. Caps 30 active/200 total. Migration 0004 requires explicit deployment.

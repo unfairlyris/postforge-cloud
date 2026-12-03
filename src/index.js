@@ -1,5 +1,5 @@
 import {localCancelGuard} from './schedule-policy.js';
-import {workflowRoute,workflowTick} from './workflows.js';
+import {workflowRoute,workflowTick,workflowJobTick} from './workflows.js';
 import {agentOwner,agentHeartbeat,ingestIdentity} from './worker-agents.js';
 import {assetRoute,agentSidecar} from './assets.js';
 import {uploadRoute} from './uploads.js';
@@ -179,6 +179,7 @@ async function yt(e,p){const preupload=await setting(e,'studio:preupload:'+p.id)
 }
 async function tick(e){
  if(await setting(e,'paused')!=='0'||!e.MEDIA)return;
+ try{await workflowJobTick(e,{one,all,run,now,id,error})}catch{console.warn('Workflow queue tick failed')}
  const t=now();if(t%300<60){try{await workflowTick(e,{one,all,run,now,id,error})}catch{console.warn('Workflow execution failed')}try{await runRules(e,{one,all,run,now,id,audit})}catch{console.warn('Draft rule execution failed')}}
  const eligible="(due<=? OR (due<=? AND EXISTS(SELECT 1 FROM settings WHERE key='studio:preupload:'||posts.id AND value='1')))";
  const unpaused="(platform!='youtube' OR NOT EXISTS(SELECT 1 FROM settings WHERE key='studio:account-pause:'||"+postAccountSQL+" AND value='1'))";

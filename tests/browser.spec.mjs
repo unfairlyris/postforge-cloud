@@ -18,7 +18,8 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
    let data={};
    if(p==='/api/state')data={posts:[post,ig,tt],media:[media,freshMedia],audit:[],storageEnabled:true,storageUsed:100,storageLimit:1000,fileLimit:80000000,paused:true};
    else if(p==='/api/studio')data={counts:[{platform:'youtube',state:'review',total:5}],mediaCounts:[{state:'approved',total:1}],version:'0.5.0',accounts:[{accountId:'legacy',title:'Default channel',connected:true},{accountId:'UC_B',title:'Second channel',connected:false}],tiktok:{configured:true,pullReady:true,accounts:[{id:'TT_A',title:'TikTok Test',connected:true,expiresAt:now+86400}]},meta:{configured:true,accounts:[{target:'instagram:456',platform:'instagram',id:'456',title:'IG Test',connected:true,verifiedAt:now}]}};
-   else if(p==='/api/studio/workflows'){if(route.request().method()==='POST'){const d=route.request().postDataJSON();flows=[{id:d.id,...d.workflow,revision:d.revision+1}];data=flows[0]}else data={rows:flows,approvalReady:true}}
+   else if(p==='/api/studio/workflows'){if(route.request().method()==='POST'){const d=route.request().postDataJSON();flows=[{id:d.id,...d.workflow,revision:d.revision+1}];data=flows[0]}else data={rows:flows,approvalReady:true,jobsReady:true}}
+   else if(p==='/api/studio/workflows/jobs')data={rows:[],active:0,total:0};
    else if(p==='/api/studio/workflows/approvals')data={rows:[],pending:0,total:0};
    else if(p==='/api/studio/workflows/validate'){const d=route.request().postDataJSON();data={workflow:{...d.workflow,enabled:false}}}
    else if(p==='/api/studio/workflows/run'){const d=route.request().postDataJSON();data={dryRun:d.dryRun,created:0,results:[{name:'Clip fixture',status:'would_create',steps:[]}]}}
@@ -260,6 +261,9 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  await page.locator('.sidebar [data-go=automation]').click();
  await page.locator('[data-ext=wf-list]').click();
  await page.getByRole('heading',{name:'Visual Workflow Builder',exact:true}).waitFor();
+ await page.locator('[data-ext=wf-jobs]').click();
+ await page.getByRole('heading',{name:'Antrean workflow',exact:true}).waitFor();
+ await page.locator('dialog [data-ext=wf-list]').click();
  await page.locator('[data-ext=wf-approvals]').click();
  await page.getByRole('heading',{name:'Workflow approvals',exact:true}).waitFor();
  await page.locator('dialog [data-ext=wf-list]').click();

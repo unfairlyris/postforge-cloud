@@ -110,20 +110,82 @@ async function approvalRoute(req,e,x,u){
  await execute(e,x,r.workflow_id,row,false,r.media_id,false,r);
  return {approval:publicApproval(await x.one(e,'SELECT * FROM workflow_approvals WHERE id=?',r.id))};
 }
-async function execute(e,x,id,row,dry,mediaId=null,automatic=false,approval=null){
+const jobsReady=async(e,x)=>!!await x.one(e,"SELECT name FROM sqlite_master WHERE type='table' AND name='workflow_jobs'");
+const jobPublic=r=>({id:r.id,workflowId:r.workflow_id,revision:r.revision,mediaId:r.media_id,name:parse(r.workflow_json).name,state:r.state,attempts:r.attempts,retries:r.retries,created:r.created,updated:r.updated,nextTry:r.next_try,leaseUntil:r.lease_until,error:r.error,runId:r.run_id,result:r.result_json?parse(r.result_json):null});
+const jobClaimGuard="EXISTS(SELECT 1 FROM workflow_jobs WHERE id=? AND state='running' AND claim=? AND lease_until>?) AND EXISTS(SELECT 1 FROM settings WHERE key='paused' AND value='0')";
+async function jobRoute(req,e,x){
+ if(!await jobsReady(e,x))throw x.error('Migration antrean workflow belum diterapkan.',503);
+ if(req.method==='GET'){
+  const rows=await x.all(e,"SELECT * FROM workflow_jobs ORDER BY CASE WHEN state IN ('queued','running') THEN 0 ELSE 1 END,created DESC,id DESC LIMIT 50");
+  const counts=await x.one(e,"SELECT COUNT(*) AS total,SUM(CASE WHEN state IN ('queued','running') THEN 1 ELSE 0 END) AS active FROM workflow_jobs");
+  return {rows:rows.map(jobPublic),total:Number(counts.total),active:Number(counts.active||0)};
+ }
+ if(req.method!=='POST')throw x.error('Not found.',404);
+ const d=await x.body(req);if(!valid(d.id)||d.confirm!==true||!['enqueue','cancel','retry'].includes(d.action))throw x.error('Konfirmasi antrean wajib.');
+ let r=await x.one(e,'SELECT * FROM workflow_jobs WHERE id=?',d.id);
+ if(d.action==='enqueue'){
+  if(!valid(d.workflowId)||!valid(d.mediaId)||!Number.isSafeInteger(d.revision)||d.revision<1)throw x.error('Request antrean invalid.');
+  if(r){if(r.workflow_id!==d.workflowId||r.media_id!==d.mediaId||r.revision!==d.revision)throw x.error('Request ID sudah digunakan.',409);return {job:jobPublic(r)}}
+  const row=await get(e,x,d.workflowId),w=row?parse(row.value):null;
+  if(!w||!w.enabled||w.trigger!=='manual'||w.requireApproval||w.revision!==d.revision)throw x.error('Antrean hanya untuk workflow manual aktif tanpa approval, dengan revisi sesuai.',409);
+  const m=await x.one(e,mediaSelect+" AND m.id=?",d.mediaId);if(!m)throw x.error('Media approved tidak tersedia.',404);
+  const t=x.now(),snapshot=mediaSnapshot(m);
+  const result=await x.run(e,"INSERT OR IGNORE INTO workflow_jobs(id,workflow_id,revision,media_id,workflow_json,media_json,state,created,updated,next_try) SELECT ?,?,?,?,?,?,'queued',?,?,? WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?) AND "+mediaGuard+" AND (SELECT COUNT(*) FROM workflow_jobs)<200 AND (SELECT COUNT(*) FROM workflow_jobs WHERE state IN ('queued','running'))<30",d.id,d.workflowId,d.revision,m.id,row.value,snapshot,t,t,t,prefix+d.workflowId,row.value,...mediaArgs(m));
+  r=await x.one(e,'SELECT * FROM workflow_jobs WHERE id=?',d.id);
+  if(!r||r.workflow_id!==d.workflowId||r.media_id!==d.mediaId||r.revision!==d.revision)throw x.error('Antrean penuh atau data berubah.',409);
+  return {job:jobPublic(r)};
+ }
+ if(!r)throw x.error('Job tidak ditemukan.',404);
+ const t=x.now();
+ if(d.action==='cancel'){
+  if(r.state==='cancelled')return {job:jobPublic(r)};
+  const changed=await x.run(e,"UPDATE workflow_jobs SET state='cancelled',updated=?,claim=NULL,lease_until=0 WHERE id=? AND (state='queued' OR (state='running' AND lease_until<=?))",t,r.id,t);
+  if(!changed.meta?.changes)throw x.error('Job aktif atau sudah selesai.',409);
+ }else{
+  if(r.state!=='failed'||r.error==='snapshot_changed'||r.retries>=2)throw x.error('Retry tidak tersedia; buat request baru jika snapshot berubah.',409);
+  const row=await get(e,x,r.workflow_id),m=await x.one(e,mediaSelect+" AND m.id=?",r.media_id);
+  if(!row||row.value!==r.workflow_json||!m||mediaSnapshot(m)!==r.media_json)throw x.error('Snapshot berubah. Buat request baru.',409);
+  const changed=await x.run(e,"UPDATE workflow_jobs SET state='queued',attempts=0,retries=retries+1,next_try=?,updated=?,error=NULL,claim=NULL,lease_until=0 WHERE id=? AND state='failed' AND retries=? AND (SELECT COUNT(*) FROM workflow_jobs WHERE state IN ('queued','running'))<30",t,t,r.id,r.retries);
+  if(!changed.meta?.changes)throw x.error('Antrean penuh atau job berubah.',409);
+ }
+ return {job:jobPublic(await x.one(e,'SELECT * FROM workflow_jobs WHERE id=?',r.id))};
+}
+export async function workflowJobTick(e,x){
+ if(!e.MEDIA||!await x.one(e,"SELECT key FROM settings WHERE key='paused' AND value='0'")||!await jobsReady(e,x))return;
+ const t=x.now();
+ await x.run(e,"UPDATE workflow_jobs SET state='failed',error='attempts_exhausted',updated=?,claim=NULL,lease_until=0 WHERE state='running' AND lease_until<=? AND attempts>=3",t,t);
+ const candidate=await x.one(e,"SELECT id FROM workflow_jobs WHERE attempts<3 AND ((state='queued' AND next_try<=?) OR (state='running' AND lease_until<=?)) ORDER BY created,id LIMIT 1",t,t);
+ if(!candidate)return;
+ const claim=x.id();
+ const acquired=await x.run(e,"UPDATE workflow_jobs SET state='running',attempts=attempts+1,lease_until=?,claim=?,updated=? WHERE id=? AND attempts<3 AND ((state='queued' AND next_try<=?) OR (state='running' AND lease_until<=?)) AND EXISTS(SELECT 1 FROM settings WHERE key='paused' AND value='0')",t+120,claim,t,candidate.id,t,t);
+ if(!acquired.meta?.changes)return;
+ const j=await x.one(e,"SELECT * FROM workflow_jobs WHERE id=? AND claim=?",candidate.id,claim);if(!j)return;
+ let category='execution_failed',permanent=false;
+ try{
+  const row=await get(e,x,j.workflow_id),m=await x.one(e,mediaSelect+" AND m.id=?",j.media_id);
+  if(!row||row.value!==j.workflow_json||!m||mediaSnapshot(m)!==j.media_json){category='snapshot_changed';permanent=true;throw Error('stale snapshot')}
+  await execute(e,x,j.workflow_id,row,false,j.media_id,false,null,j);
+ }catch{
+  const failed=permanent||j.attempts>=3,at=x.now();
+  await x.run(e,"UPDATE workflow_jobs SET state=?,error=?,next_try=?,updated=?,lease_until=0,claim=NULL WHERE id=? AND state='running' AND claim=?",failed?'failed':'queued',category,at+60*j.attempts,at,j.id,claim);
+ }
+}
+async function execute(e,x,id,row,dry,mediaId=null,automatic=false,approval=null,job=null){
  const w=parse(row.value),key=prefix+id;
  if(!dry&&!w.enabled)throw x.error('Workflow nonaktif.',409);
  if(!dry&&w.requireApproval&&!approval)throw x.error('Approval diperlukan.',409);
  if(approval&&(!w.requireApproval||automatic||dry))throw x.error('Approval invalid.',409);
+ if(job&&(approval||w.requireApproval||automatic||dry||w.trigger!=='manual'||job.workflow_json!==row.value))throw x.error('Job invalid.',409);
  if(automatic&&w.trigger!=='approved_scan')return {skipped:true};
  if(w.trigger==='manual'&&!mediaId)throw x.error('Pilih media untuk trigger manual.');
  const cursorKey='studio:workflow-cursor:'+id;
  const cursor=(!mediaId&&!dry?(await x.one(e,'SELECT value FROM settings WHERE key=?',cursorKey))?.value:'')||'';
  const rows=await x.all(e,mediaSelect+" AND "+(mediaId?'m.id=?':'m.id>?')+" ORDER BY m.id LIMIT 10",mediaId||cursor);
  if(approval&&(rows.length!==1||mediaSnapshot(rows[0])!==approval.media_json))throw x.error('Media berubah. Tolak approval dan ajukan ulang.',409);
+ if(job&&(rows.length!==1||mediaSnapshot(rows[0])!==job.media_json))throw x.error('Snapshot job berubah.',409);
  const results=[],stmts=[],time=x.now(),runId=x.id();
- const approvalGuard=approval?" AND EXISTS(SELECT 1 FROM workflow_approvals WHERE id=? AND state='pending' AND workflow_json=? AND media_json=?)":"";
- const approvalArgs=approval?[approval.id,row.value,approval.media_json]:[];
+ const approvalGuard=approval?" AND EXISTS(SELECT 1 FROM workflow_approvals WHERE id=? AND state='pending' AND workflow_json=? AND media_json=?)":job?" AND "+jobClaimGuard:"";
+ const approvalArgs=approval?[approval.id,row.value,approval.media_json]:job?[job.id,job.claim,time]:[];
  for(const m of rows){
   let meta={};try{meta=JSON.parse(m.metadata)||{}}catch{}
   const {steps,action}=traverse(w,m,meta);
@@ -131,17 +193,18 @@ async function execute(e,x,id,row,dry,mediaId=null,automatic=false,approval=null
   const item={mediaId:m.id,name:m.name,steps,...(action?{actionNode:action.id,platform:action.platform}:{}),status:!action?'filtered':existing?'duplicate':dry?'would_create':'pending'};
   results.push(item);if(!action||existing||dry)continue;
   const postId=x.id();item.postId=postId;
-  stmts.push({item,index:results.length-1,stmt:e.DB.prepare("INSERT OR IGNORE INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated,made_for_kids) SELECT ?,?,?,?,?,'private',?,'draft',?,0 WHERE "+mediaGuard+" AND NOT EXISTS(SELECT 1 FROM posts WHERE media_id=? AND platform=?) AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)"+approvalGuard+(approval?" AND EXISTS(SELECT 1 FROM settings WHERE key=?)":"")).bind(postId,m.id,action.platform,m.name.replace(/\.[^.]+$/,'').slice(0,100)||'Untitled clip',action.caption,time,time,...mediaArgs(m),m.id,action.platform,key,row.value,...approvalArgs,...(approval?[history+runId]:[]))});
+  stmts.push({item,index:results.length-1,stmt:e.DB.prepare("INSERT OR IGNORE INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated,made_for_kids) SELECT ?,?,?,?,?,'private',?,'draft',?,0 WHERE "+mediaGuard+" AND NOT EXISTS(SELECT 1 FROM posts WHERE media_id=? AND platform=?) AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)"+approvalGuard+((approval||job)?" AND EXISTS(SELECT 1 FROM settings WHERE key=?)":"")).bind(postId,m.id,action.platform,m.name.replace(/\.[^.]+$/,'').slice(0,100)||'Untitled clip',action.caption,time,time,...mediaArgs(m),m.id,action.platform,key,row.value,...approvalArgs,...((approval||job)?[history+runId]:[]))});
  }
  if(dry)return {dryRun:true,results,created:0};
  // Record the definition and each actual insert outcome atomically.
- const run={id:runId,workflowId:id,name:w.name,revision:w.revision,at:time,automatic,evidence:'atomic',definition:{trigger:w.trigger,nodes:w.nodes,...(w.graph?{graph:w.graph}:{}),...(w.requireApproval?{requireApproval:true}:{})},...(approval?{approvalId:approval.id}:{}),created:0,results};
- const statements=[e.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)"+approvalGuard+(approval?" AND "+mediaGuard:"")).bind(history+runId,JSON.stringify(run),key,row.value,...approvalArgs,...(approval?mediaArgs(rows[0]):[]))];
+ const run={id:runId,workflowId:id,name:w.name,revision:w.revision,at:time,automatic,evidence:'atomic',definition:{trigger:w.trigger,nodes:w.nodes,...(w.graph?{graph:w.graph}:{}),...(w.requireApproval?{requireApproval:true}:{})},...(approval?{approvalId:approval.id}:{}),...(job?{jobId:job.id}:{}),created:0,results};
+ const statements=[e.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)"+approvalGuard+((approval||job)?" AND "+mediaGuard:"")).bind(history+runId,JSON.stringify(run),key,row.value,...approvalArgs,...((approval||job)?mediaArgs(rows[0]):[]))];
  for(const v of stmts){
   statements.push(v.stmt,e.DB.prepare("UPDATE settings SET value=json_set(value,?,CASE WHEN changes()=1 THEN 'created' ELSE 'skipped' END,'$.created',json_extract(value,'$.created')+CASE WHEN changes()=1 THEN 1 ELSE 0 END) WHERE key=?").bind('$.results['+v.index+'].status',history+runId));
  }
  if(!mediaId)statements.push(e.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(cursorKey,rows.length===10?rows.at(-1).id:'',key,row.value));
  if(approval)statements.push(e.DB.prepare("UPDATE workflow_approvals SET state='approved',resolved=?,run_id=?,result_json=(SELECT value FROM settings WHERE key=?) WHERE id=? AND state='pending' AND EXISTS(SELECT 1 FROM settings WHERE key=?)").bind(time,runId,history+runId,approval.id,history+runId));
+ if(job)statements.push(e.DB.prepare("UPDATE workflow_jobs SET state='succeeded',updated=?,run_id=?,result_json=(SELECT value FROM settings WHERE key=?),error=NULL,claim=NULL,lease_until=0 WHERE id=? AND state='running' AND claim=? AND EXISTS(SELECT 1 FROM settings WHERE key=?)").bind(time,runId,history+runId,job.id,job.claim,history+runId));
  statements.push(e.DB.prepare("DELETE FROM settings WHERE key IN (SELECT key FROM settings WHERE key LIKE 'studio:workflow-run:%' ORDER BY CAST(json_extract(value,'$.at') AS INTEGER) DESC,key DESC LIMIT -1 OFFSET 100)").bind());
  const out=await e.DB.batch(statements);if(!out[0].meta?.changes)throw x.error('Workflow berubah. Muat ulang.',409);
  let created=0;stmts.forEach((v,i)=>{if(out[1+i*2].meta?.changes){v.item.status='created';created++}else v.item.status='skipped'});
@@ -150,8 +213,9 @@ async function execute(e,x,id,row,dry,mediaId=null,automatic=false,approval=null
 export async function workflowRoute(req,e,x,u){
  const p=u.pathname;
  if(p==='/api/studio/workflows/approvals')return approvalRoute(req,e,x,u);
+ if(p==='/api/studio/workflows/jobs')return jobRoute(req,e,x);
  if(req.method==='GET'&&p==='/api/studio/workflows'){
-  const rows=await x.all(e,"SELECT key,value FROM settings WHERE key LIKE 'studio:workflow:%' ORDER BY key LIMIT 30");return {rows:rows.map(r=>({id:r.key.slice(prefix.length),...parse(r.value)})),approvalReady:await approvalReady(e,x)};
+  const rows=await x.all(e,"SELECT key,value FROM settings WHERE key LIKE 'studio:workflow:%' ORDER BY key LIMIT 30");return {rows:rows.map(r=>({id:r.key.slice(prefix.length),...parse(r.value)})),approvalReady:await approvalReady(e,x),jobsReady:await jobsReady(e,x)};
  }
  if(req.method==='GET'&&p==='/api/studio/workflows/history'){
   const offset=Number(u.searchParams.get('offset')||0);if(!Number.isSafeInteger(offset)||offset<0||offset>80||offset%20!==0)throw x.error('History offset invalid.');
