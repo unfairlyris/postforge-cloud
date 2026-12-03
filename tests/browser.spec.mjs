@@ -279,7 +279,7 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  await page.locator('[data-ext=agent-list]').click();
  await page.getByRole('heading',{name:'OpenShorts Windows Agents',exact:true}).waitFor();
  await page.locator('[data-ext=agent-new]').click();
- await page.locator('#agentform input[name=id]').fill('openshorts-win-01');
+ await page.locator('#agentform input[name=workerId]').fill('openshorts-win-01');
  await page.locator('#agentform input[name=label]').fill('OpenShorts Windows');
  await page.locator('#agentform input[name=confirm]').check();
  assert.equal(await page.locator('#agentform').evaluate(f=>f.checkValidity()),true);
