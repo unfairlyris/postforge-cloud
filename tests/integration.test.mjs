@@ -377,3 +377,31 @@ test('publishing presets: validated metadata, favorite ordering, safe import and
  assert.equal((await post({action:'delete',id,confirm:true})).status,200);
  assert.equal((await list()).rows.length,99);assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,0);
 });
+
+test('resumable uploads: verified part hashes, durable checkpoint, dedup, reservation, cancellation',async()=>{
+ const {e,db,objects}=setup();e.MAX_STORAGE_BYTES='20000000';const multipart=new Map(),metadata=new Map();let writes=0;
+ e.MEDIA.head=async k=>objects.has(k)?{size:objects.get(k).byteLength,customMetadata:metadata.get(k)}:null;
+ e.MEDIA.createMultipartUpload=async(k,opt)=>{const uploadId=crypto.randomUUID();multipart.set(uploadId,{k,parts:new Map(),meta:opt.customMetadata});return {uploadId}};
+ e.MEDIA.resumeMultipartUpload=(k,id)=>({async uploadPart(n,b){const v=multipart.get(id);assert.equal(v.k,k);writes++;const etag='etag-'+n;v.parts.set(n,{b:new Uint8Array(b),etag});return {partNumber:n,etag}},async complete(parts){const v=multipart.get(id),buffers=parts.map(p=>{const item=v.parts.get(p.partNumber);assert.equal(item.etag,p.etag);return item.b});objects.set(k,await new Blob(buffers).arrayBuffer());metadata.set(k,v.meta);multipart.delete(id);return {size:objects.get(k).byteLength}},async abort(){multipart.delete(id)}});
+ const first=new Uint8Array(5*1024*1024).fill(3),last=new Uint8Array(17).fill(4),digest=async b=>Buffer.from(await crypto.subtle.digest('SHA-256',b)).toString('hex');
+ const data={name:'resume.mp4',size:first.length+last.length,hashes:[await digest(first),await digest(last)]};
+ const path='/api/studio/uploads',post=(action,d)=>call(e,path+'/'+action,{method:'POST',data:d});
+ assert.equal((await call(e,path,{auth:null})).status,401);
+ assert.equal((await call(e,path+'/start',{method:'POST',data,headers:{origin:'https://evil.example'}})).status,403);
+ let res=await post('start',data);assert.equal(res.status,200);let s=await res.json();const id=s.id;assert.equal(s.offset,0);assert.equal(s.state,'uploading');assert.equal((await call(e,'/api/media/'+id)).status,404);
+ const part=(n,b)=>call(e,path+'/part?id='+id+'&part='+n,{method:'POST',raw:b,headers:{'content-length':String(b.length),'content-type':'application/octet-stream'}});
+ assert.equal((await post('complete',{id})).status,409);
+ assert.equal((await part(2,last)).status,409);assert.equal((await part(1,new Uint8Array(first.length))).status,409);
+ res=await part(1,first);assert.equal(res.status,200);assert.equal((await res.json()).offset,first.length);assert.equal(writes,1);
+ assert.equal((await(await post('start',data)).json()).offset,first.length);
+ assert.equal((await part(1,first)).status,200);assert.equal(writes,1);
+ assert.equal((await part(2,last)).status,200);
+ res=await post('complete',{id});assert.equal(res.status,200);assert.equal((await res.json()).state,'review');assert.equal(objects.get(id).byteLength,data.size);
+ assert.equal((await(await post('start',data)).json()).duplicate,true);assert.equal((await(await call(e,path)).json()).rows.length,0);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,0);
+ const other={name:'cancel.mp4',size:last.length,hashes:[await digest(new Uint8Array(last.length))]};
+ const c=await(await post('start',other)).json();assert.equal((await post('cancel',{id:c.id,confirm:false})).status,400);
+ assert.equal((await(await post('cancel',{id:c.id,confirm:true})).json()).state,'deleted');
+ assert.equal((await post('start',other)).status,200);
+ assert.equal((await call({...e,MAX_STORAGE_BYTES:'1'},path+'/start',{method:'POST',data:{...other,hashes:[await digest(last)]}})).status,409);
+});

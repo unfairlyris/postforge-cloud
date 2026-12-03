@@ -1,3 +1,4 @@
+import {uploadRoute} from './uploads.js';
 import {limitGuard,wibStart} from './monitor.js';
 import {tiktokRoute,tiktokJob,tiktokMedia} from './tiktok.js';
 import {metaRoute,metaJob} from './meta.js';
@@ -211,6 +212,7 @@ async function handler(req,e){const u=new URL(req.url),p=u.pathname;const method
   if(method==='POST'){if(req.headers.get('origin')!==origin(req,e))throw error('Origin denied.',403);}
   if(p==='/api/studio/tiktok'||p.startsWith('/api/studio/tiktok/')){const v=await tiktokRoute(req,e,sx,u);return v.redirect?new Response(null,{status:303,headers:{location:v.redirect,'cache-control':'no-store','referrer-policy':'no-referrer'}}):json(v);}
   if(p==='/api/studio/meta'||p.startsWith('/api/studio/meta/')){const v=await metaRoute(req,e,sx,u);return v.redirect?new Response(null,{status:303,headers:{location:v.redirect,'cache-control':'no-store','referrer-policy':'no-referrer'}}):json(v);}
+  if(p==='/api/studio/uploads'||p.startsWith('/api/studio/uploads/'))return json(await uploadRoute(req,e,{...sx,maxFile,maxStorage},u));
   if(p==='/api/studio'||p.startsWith('/api/studio/'))return json(await studio(req,e,sx));
   if(p==='/api/state'&&method==='GET'){return json({owner,storageUsed:(await one(e,"SELECT COALESCE(SUM(size),0) AS total FROM media WHERE state!='deleted'")).total,storageEnabled:!!e.MEDIA,storageLimit:maxStorage(e),fileLimit:maxFile(e),paused:await setting(e,'paused')!=='0',youtubeConnected:!!await one(e,"SELECT key FROM oauth WHERE key='youtube' OR key LIKE 'youtube:%' LIMIT 1"),media:await all(e,'SELECT * FROM media ORDER BY created DESC LIMIT 500'),posts:await all(e,'SELECT id,media_id,platform,title,caption,privacy,due,state,remote_id,offset,error,updated,made_for_kids,attempts,next_try,(SELECT value FROM settings WHERE key=\'studio:remote:\'||posts.id) AS remoteEvidence,(SELECT value FROM settings WHERE key=\'studio:post-account:\'||posts.id) AS accountId,(SELECT value FROM settings WHERE key=\'studio:preupload:\'||posts.id) AS preupload,(SELECT value FROM settings WHERE key=\'studio:meta-target:\'||posts.id) AS metaTarget,(SELECT value FROM settings WHERE key=\'studio:tt-target:\'||posts.id) AS ttTarget FROM posts ORDER BY due DESC LIMIT 500'),audit:await all(e,'SELECT * FROM audit ORDER BY id DESC LIMIT 30')});}
   if(p==='/api/upload'&&method==='POST')return upload(req,e,'browser');

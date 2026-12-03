@@ -111,3 +111,5 @@ Batch 04B: paginated media library, virtual collections, grid/list and metadata 
 Batch 04C: opt-in cloud autosave, workspace recovery and version history, separate from actual publishing jobs.
 
 Batch 04D: reusable publishing presets and hashtag sets, literal variables, preview, favorites, JSON import/export. Applying publishing presets never schedules or publishes.
+
+Batch 04E: resumable multipart browser upload manager, multi-file drag/drop, media-to-collection and composer drag/drop. R2 remains private; files require review. See API docs for session expiry and recovery.
