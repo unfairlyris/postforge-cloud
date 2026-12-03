@@ -10,14 +10,15 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  page.on('pageerror',e=>errors.push(e.message));
  const now=Math.floor(Date.now()/1000),post={id:'p1',media_id:'m1',platform:'youtube',title:'Clip A',caption:'caption',state:'review',due:now,updated:now,error:'Mock failure',privacy:'private',attempts:2},media={id:'m1',name:'clip.mp4',state:'approved',created:now,size:100};
  const notification={id:'post:p1:'+now,severity:'error',title:'Publikasi perlu perhatian',detail:'Clip A',at:now,target:'jobs',postId:'p1'};
- let read=false;const jobs=[];const tt={id:'p3',media_id:'m1',platform:'tiktok',title:'TikTok Clip',caption:'caption',state:'manual',privacy:'private',due:now,updated:now};const ig={id:'p2',media_id:'m1',platform:'instagram',title:'Meta Clip',caption:'caption',state:'manual',privacy:'public',due:now,updated:now};
+ let read=false;const jobs=[];const submitted=[];const freshMedia={id:'m2',name:'new-clip.mp4',state:'approved',created:now,size:100};const tt={id:'p3',media_id:'m1',platform:'tiktok',title:'TikTok Clip',caption:'caption',state:'manual',privacy:'private',due:now,updated:now};const ig={id:'p2',media_id:'m1',platform:'instagram',title:'Meta Clip',caption:'caption',state:'manual',privacy:'public',due:now,updated:now};
  await page.route('https://postforge.test/**',async route=>{
   const u=new URL(route.request().url()),p=u.pathname;
   if(p.startsWith('/api/')){
    let data={};
-   if(p==='/api/state')data={posts:[post,ig,tt],media:[media],audit:[],storageEnabled:true,storageUsed:100,storageLimit:1000,paused:true};
-   else if(p==='/api/studio')data={counts:[{platform:'youtube',state:'review',total:5}],mediaCounts:[{state:'approved',total:1}],version:'0.4.5',tiktok:{configured:true,pullReady:true,accounts:[{id:'TT_A',title:'TikTok Test',connected:true,expiresAt:now+86400}]},meta:{configured:true,accounts:[{target:'instagram:456',platform:'instagram',id:'456',title:'IG Test',connected:true,verifiedAt:now}]}};
+   if(p==='/api/state')data={posts:[post,ig,tt],media:[media,freshMedia],audit:[],storageEnabled:true,storageUsed:100,storageLimit:1000,paused:true};
+   else if(p==='/api/studio')data={counts:[{platform:'youtube',state:'review',total:5}],mediaCounts:[{state:'approved',total:1}],version:'0.5.0',accounts:[{accountId:'legacy',title:'Default channel',connected:true},{accountId:'UC_B',title:'Second channel',connected:false}],tiktok:{configured:true,pullReady:true,accounts:[{id:'TT_A',title:'TikTok Test',connected:true,expiresAt:now+86400}]},meta:{configured:true,accounts:[{target:'instagram:456',platform:'instagram',id:'456',title:'IG Test',connected:true,verifiedAt:now}]}};
    else if(p==='/api/studio/center')data={at:now,counts:[{platform:'youtube',state:'review',total:5}],media:[{state:'approved',total:1}],upcoming:[],failures:[post],upcoming24:0,upcoming7:0,completed24:0,dailyTarget:3,workers:[],storage:{enabled:true,used:100,limit:1000},connected:false,paused:true,notifications:[{...notification,read}],unread:read?0:1};
+   else if(p==='/api/draft'){submitted.push(route.request().postDataJSON());data={ok:true}}
    else if(p==='/api/studio/meta/candidates')data={pages:[{id:'123',name:'Page Test',igId:'456',igName:'IG Test'}]};
    else if(p==='/api/studio/publishing-monitor')data={at:now,rows:[{account:'youtube:legacy',platform:'youtube',started:1,requests:3,limit:2}],limits:{'youtube:legacy':2},errors:[],history:[]};
    else if(p==='/api/studio/jobs'){jobs.push(u.searchParams.get('status'));data={page:0,total:1,rows:[post]}}
@@ -48,6 +49,43 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  await page.locator('.sidebar [data-go=settings]').click();await page.getByRole('heading',{name:'TikTok Inbox accounts',exact:true}).waitFor();
  await page.locator('.sidebar [data-go=queue]').click();await page.locator('[data-post="p3"]').first().click();await page.locator('[data-ext=tt-enable]').click();await page.getByRole('button',{name:'TikTok Test',exact:true}).waitFor();await page.locator('dialog [data-close]').first().click();
  await page.locator('.sidebar [data-go=health]').click();await page.getByRole('heading',{name:'Publishing monitor',exact:true}).waitFor();await page.locator('[data-ext=monitor-limit]').first().click();await page.locator('#monitorlimitform input[name=limit]').fill('4');await page.getByRole('button',{name:'Simpan batas',exact:true}).click();await page.locator('dialog[open]').waitFor({state:'hidden'});
+
+ await page.locator('.sidebar [data-go=compose]').click();
+ await page.locator('#composer-checks').getByText('Pilih video yang sudah disetujui.',{exact:false}).waitFor();
+ await page.locator('#mediaId').selectOption('m2');
+ await page.locator('#compose input[name=title]').fill('Shared title');
+ await page.locator('#compose textarea[name=caption]').fill('Shared caption');
+ await page.locator('#composer-preview-copy').getByText('Shared title',{exact:true}).waitFor();
+ assert.match(await page.locator('#composer-general-count').innerText(),/12 \/ 100/);
+ await page.locator('#compose input[name=platforms][value=instagram]').check();
+ await page.locator('[data-ext=composer-tab][data-value=instagram]').click();
+ await page.locator('#composer-fields-instagram').waitFor();
+ await page.locator('#composer-fields-instagram textarea').fill('Instagram-specific caption');
+ await page.locator('#composer-preview-copy').getByText('Instagram-specific caption',{exact:true}).waitFor();
+ await page.locator('[data-ext=composer-tab][data-value=youtube]').click();
+ await page.locator('#composer-preview-copy').getByText('Shared caption',{exact:true}).waitFor();
+ await page.locator('[data-ext=composer-tab][data-value=instagram]').click();
+ assert.equal(await page.locator('#composer-fields-instagram textarea').inputValue(),'Instagram-specific caption');
+ await page.locator('#compose input[name=rights]').check();
+ await page.locator('#composer-checks').getByText('Siap disimpan',{exact:true}).waitFor();
+ await page.locator('#mode').selectOption('now');
+ await page.locator('#compose select[name=accountId]').selectOption('UC_B');
+ await page.locator('#composer-checks').getByText('Hubungkan channel YouTube tujuan sebelum antrean.',{exact:false}).waitFor();
+ await page.locator('#compose button[type=submit]').click();assert.equal(submitted.length,0);
+ await page.locator('#mode').selectOption('draft');
+ await page.locator('#composer-checks').getByText('Siap disimpan',{exact:true}).waitFor();
+ await page.locator('[data-ext=save-local]').click();
+ await page.reload();
+ await page.locator('#compose input[name=title]').waitFor();
+ assert.equal(await page.locator('#compose input[name=title]').inputValue(),'Shared title');
+ await page.locator('[data-ext=composer-tab][data-value=instagram]').click();
+ assert.equal(await page.locator('#composer-fields-instagram textarea').inputValue(),'Instagram-specific caption');
+ await page.setViewportSize({width:390,height:844});
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2),'mobile composer overflow');
+ await page.locator('#compose button[type=submit]').click();
+ await page.locator('.sidebar [data-go=queue][aria-current=page]').waitFor();
+ assert.equal(submitted.length,1);assert.equal(submitted[0].accountId,'UC_B');assert.equal(submitted[0].overrides.instagram.caption,'Instagram-specific caption');assert.deepEqual(submitted[0].platforms,['youtube','instagram']);assert.equal(submitted[0].mode,'draft');
+ await page.setViewportSize({width:1440,height:900});
  await page.setViewportSize({width:390,height:844});await page.locator('.sidebar [data-go=dashboard]').click();await page.getByRole('heading',{name:'Command Center',exact:true}).waitFor();assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2),'mobile dashboard overflow');
  assert.deepEqual(errors,[]);
  }finally{await browser.close()}

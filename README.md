@@ -1,4 +1,4 @@
-# PostForge Cloud / 0.4.6
+# PostForge Cloud / 0.5.0
 
 **Studio extension:** see [STUDIO-API.md](docs/STUDIO-API.md) for current capabilities, read-only API keys, worker heartbeat, YouTube statistics and known limitations. Automatic cleanup defaults OFF unless enabled by the owner. v0.3.0 adds bulk operations, draft-generating rules, drag-and-drop planner, optional AI Studio and YouTube Analytics, metadata backup/limited restore, dark theme, and an optional folder watcher. Legacy setup instructions below remain relevant.
 
@@ -103,3 +103,5 @@ Batch 03D adds experimental official Meta Reels integration, with explicit per-p
 Batch 03E adds experimental opt-in TikTok Inbox via approved API and verified media domain. No Direct Post. See docs/STUDIO-API.md before enabling.
 
 Batch 03F: local publishing monitor, WIB per-account new-job caps and TikTok token refresh. Provider quotas and production permissions remain external verification gates. See docs/STUDIO-API.md.
+
+Batch 04A: redesigned Content Studio composer with platform tabs, preview, counters and preflight. No change to provider activation or scheduling semantics.
