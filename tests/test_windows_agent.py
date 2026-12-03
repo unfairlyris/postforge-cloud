@@ -73,8 +73,33 @@ class AgentTest(unittest.TestCase):
         p.write_text(json.dumps(data))
         self.assertEqual(agent.config(p)["id"], "test")
         p.write_text(json.dumps({**data,"allow_upload":True}))
+        self.assertTrue(agent.config(p)["upload"])
+        p.write_text(json.dumps({**data,"allow_upload":"true"}))
         with self.assertRaises(ValueError):
             agent.config(p)
+    def test_ingest_retry_and_receipt(self):
+        import hashlib
+        agent.scan(self.db,self.cfg,now=100)
+        agent.scan(self.db,self.cfg,storage=True,now=131,probe_fn=lambda p: {"width":1080})
+        cfg={**self.cfg,"upload":True}
+        rid="12345678-1234-1234-1234-123456789012"
+        calls=[]
+        def send(cfg,token,action,data,**params):
+            calls.append(action)
+            if action=="start":
+                self.assertEqual(data["hashes"],[hashlib.sha256(self.file.read_bytes()).hexdigest()])
+                return {"id":rid,"offset":0}
+            if action=="part":
+                return {"id":rid,"offset":20}
+            return {"id":rid,"offset":20,"state":"review","receipt":True}
+        self.assertFalse(agent.transfer_one(self.db,{**cfg,"upload":False},"secret",clock=lambda:200,send=send))
+        self.assertTrue(agent.transfer_one(self.db,cfg,"secret",clock=lambda:200,send=send))
+        self.assertEqual(calls,["start","part","complete"])
+        self.assertEqual(agent.counts(self.db)["transferred"],1)
+        self.db.close()
+        self.db=agent.connect(self.base/"queue.sqlite")
+        self.assertFalse(agent.transfer_one(self.db,cfg,"secret",clock=lambda:201,send=send))
+        self.assertEqual(self.file.read_bytes(),b"x"*20)
     def test_report_contains_only_counts(self):
         class Reply:
             def __enter__(self): return self

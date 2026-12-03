@@ -22,9 +22,15 @@ async function finish(e,x,m,s){
  if(!res[0].meta?.changes)throw x.error('Sesi upload berubah.',409);
  try{await x.audit(e,'media_uploaded',m.id)}catch{}return true;
 }
+async function completed(e,x,m,fingerprint){
+ if(!x.agentId)return {...display(m),duplicate:true,offset:m.size};
+ if(!['review','approved'].includes(m.state)||await x.one(e,"SELECT key FROM settings WHERE key IN (?,?)",'studio:trash:'+m.id,'studio:deleting:'+m.id))throw x.error('Media memerlukan pemeriksaan owner.',409);
+ const o=await e.MEDIA.head(m.id);if(!o||o.size!==m.size||o.customMetadata?.fingerprint!==fingerprint)throw x.error('Receipt tidak terverifikasi.',409);
+ return {...display(m),duplicate:true,receipt:true,offset:m.size};
+}
 export async function uploadRoute(req,e,x,u){
  if(!e.MEDIA||typeof e.MEDIA.createMultipartUpload!=='function')throw x.error('R2 multipart belum aktif.',503);
- const p=u.pathname,method=req.method;
+ const p=u.pathname,method=req.method,agent=x.agentId||null,namespace=agent?'agent:'+agent+':':'browser:',source=agent?'openshorts':'browser';
  if(p==='/api/studio/uploads'&&method==='GET'){
   const rows=await x.all(e,"SELECT m.*,s.value AS session FROM media m JOIN settings s ON s.key='studio:upload:'||m.id WHERE m.state='uploading' ORDER BY m.created DESC LIMIT 100");
   return {rows:rows.map(m=>display(m,JSON.parse(m.session)))};
@@ -38,20 +44,20 @@ export async function uploadRoute(req,e,x,u){
  if(p==='/api/studio/uploads/start'){
   const d=await x.body(req);
   if(typeof d.name!=='string'||d.name.length>200||!d.name.toLowerCase().endsWith('.mp4')||!Number.isSafeInteger(d.size)||d.size<12||d.size>x.maxFile(e)||!Array.isArray(d.hashes)||d.hashes.length!==Math.ceil(d.size/partSize)||!d.hashes.every(h=>typeof h==='string'&&/^[a-f0-9]{64}$/.test(h)))throw x.error('MP4 atau manifest upload invalid.',400);
-  const fingerprint=await digest(new TextEncoder().encode(JSON.stringify([d.size,d.hashes]))),ref='browser:'+fingerprint;
+  const fingerprint=await digest(new TextEncoder().encode(JSON.stringify([d.size,d.hashes]))),ref=namespace+fingerprint;
   let m=await x.one(e,"SELECT * FROM media WHERE source_ref=? AND state!='deleted'",ref);
-  if(m&&m.state!=='uploading')return {...display(m),duplicate:true,offset:m.size};
+  if(m&&m.state!=='uploading')return completed(e,x,m,fingerprint);
   if(!m){
    await x.run(e,"UPDATE media SET source_ref=NULL WHERE source_ref=? AND state='deleted'",ref);
    const id=x.id(),v={fingerprint,hashes:d.hashes,parts:[],uploadId:null,expires:x.now()+ttl,lock:null};
-   const result=await e.DB.batch([e.DB.prepare("INSERT OR IGNORE INTO media(id,name,size,state,created,source,source_ref) SELECT ?,?,?,'uploading',?,'browser',? WHERE (SELECT COALESCE(SUM(size),0) FROM media WHERE state!='deleted')+?<=? AND (SELECT COUNT(*) FROM settings WHERE key LIKE 'studio:upload:%')<100").bind(id,d.name,d.size,x.now(),ref,d.size,x.maxStorage(e)),e.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE changes()=1").bind(prefix+id,JSON.stringify(v))]);
+   const result=await e.DB.batch([e.DB.prepare("INSERT OR IGNORE INTO media(id,name,size,state,created,source,source_ref) SELECT ?,?,?,'uploading',?,?,? WHERE (SELECT COALESCE(SUM(size),0) FROM media WHERE state!='deleted')+?<=? AND (SELECT COUNT(*) FROM settings WHERE key LIKE 'studio:upload:%')<100").bind(id,d.name,d.size,x.now(),source,ref,d.size,x.maxStorage(e)),e.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE changes()=1").bind(prefix+id,JSON.stringify(v))]);
    if(!result[0].meta?.changes){m=await x.one(e,"SELECT * FROM media WHERE source_ref=? AND state!='deleted'",ref);if(!m)throw x.error('Storage atau batas sesi tercapai.',409)}
    else m=await x.one(e,'SELECT * FROM media WHERE id=?',id);
   }
-  if(m.state!=='uploading')return {...display(m),duplicate:true,offset:m.size};
+  if(m.state!=='uploading')return completed(e,x,m,fingerprint);
   const s=await lock(e,x,m.id);try{
    if(s.v.expires<=x.now())throw x.error('Sesi kedaluwarsa. Batalkan sesi lama sebelum mengulang.',409);
-   if(await finish(e,x,m,s))return {...display(m),state:'review',offset:m.size,duplicate:true};
+   if(await finish(e,x,m,s))return {...display(m),receipt:true,state:'review',offset:m.size,duplicate:true};
    if(!s.v.uploadId){const upload=await e.MEDIA.createMultipartUpload(m.id,{httpMetadata:{contentType:'video/mp4'},customMetadata:{fingerprint}});await persist(e,x,m.id,s,{...s.v,uploadId:upload.uploadId})}
    return {...display(m,s.v),locked:false};
   }finally{await release(e,x,m.id,s)}
@@ -60,14 +66,14 @@ export async function uploadRoute(req,e,x,u){
  if(!valid(d.id))throw x.error('Upload ID invalid.');
  if(![ '/api/studio/uploads/part','/api/studio/uploads/complete','/api/studio/uploads/cancel'].includes(p))throw x.error('Not found.',404);
  if(p.endsWith('/cancel')&&d.confirm!==true)throw x.error('Konfirmasi batal wajib.');
- const m=await x.one(e,'SELECT * FROM media WHERE id=?',d.id);if(!m)throw x.error('Media tidak ditemukan.',404);
- if(m.state!=='uploading'){if(m.state==='review'||m.state==='approved'||m.state==='rejected')return {...display(m),offset:m.size,duplicate:true};throw x.error('Sesi tidak aktif.',409)}
+ const m=await x.one(e,'SELECT * FROM media WHERE id=?',d.id);if(agent&&(!m||!m.source_ref?.startsWith(namespace)))throw x.error('Sesi agent tidak tersedia.',404);if(!m)throw x.error('Media tidak ditemukan.',404);
+ if(m.state!=='uploading'){if(m.state==='review'||m.state==='approved'||m.state==='rejected')return completed(e,x,m,m.source_ref?.split(':').pop());throw x.error('Sesi tidak aktif.',409)}
  const s=await lock(e,x,m.id);try{
-  if(await finish(e,x,m,s))return {...display(m),state:'review',offset:m.size};
+  if(await finish(e,x,m,s))return {...display(m),receipt:true,state:'review',offset:m.size};
   const upload=s.v.uploadId?e.MEDIA.resumeMultipartUpload(m.id,s.v.uploadId):null;
   if(p.endsWith('/cancel')){
    if(d.expiredOnly===true&&s.v.expires>x.now())throw x.error('Sesi sudah aktif kembali.',409);
-   if(upload){try{await upload.abort()}catch(err){if(await finish(e,x,m,s))return {...display(m),state:'review',offset:m.size};throw x.error('Abort belum terkonfirmasi. Coba kembali.',502)}}
+   if(upload){try{await upload.abort()}catch(err){if(await finish(e,x,m,s))return {...display(m),receipt:true,state:'review',offset:m.size};throw x.error('Abort belum terkonfirmasi. Coba kembali.',502)}}
    const result=await e.DB.batch([e.DB.prepare("UPDATE media SET state='deleted',deleted=?,source_ref=NULL WHERE id=? AND state='uploading' AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)").bind(x.now(),m.id,prefix+m.id,s.raw),e.DB.prepare("DELETE FROM settings WHERE key=? AND changes()=1").bind(prefix+m.id)]);
    if(!result[0].meta?.changes)throw x.error('Sesi berubah.',409);return {id:m.id,state:'deleted',offset:0};
   }
@@ -89,6 +95,6 @@ export async function uploadRoute(req,e,x,u){
   if(s.v.parts.length!==s.v.hashes.length)throw x.error('Upload belum lengkap.',409);
   await upload.complete(s.v.parts.map(({partNumber,etag})=>({partNumber,etag})));
   if(!await finish(e,x,m,s))throw x.error('Finalisasi belum terverifikasi.',502);
-  return {...display(m),state:'review',offset:m.size};
+  return {...display(m),receipt:true,state:'review',offset:m.size};
  }finally{await release(e,x,m.id,s)}
 }

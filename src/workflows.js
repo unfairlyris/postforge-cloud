@@ -1,0 +1,89 @@
+// Bounded linear workflows, no arbitrary code, network actions, or direct publishing.
+const prefix='studio:workflow:',history='studio:workflow-run:';
+const valid=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(v);
+const platforms=['youtube','instagram','facebook','tiktok'];
+const get=(e,x,id)=>x.one(e,'SELECT value FROM settings WHERE key=?',prefix+id);
+const parse=v=>JSON.parse(v);
+function validate(d,x){
+ if(typeof d.name!=='string'||!d.name.trim()||d.name.length>100||typeof d.enabled!=='boolean'||!['manual','approved_scan'].includes(d.trigger)||!Array.isArray(d.nodes)||d.nodes.length<1||d.nodes.length>8)throw x.error('Workflow invalid.');
+ let action=false;const ids=new Set(),nodes=d.nodes.map(n=>{
+  if(!n||!valid(n.id)||ids.has(n.id))throw x.error('Node invalid.');ids.add(n.id);
+  if(n.kind==='draft'){if(action||!platforms.includes(n.platform)||typeof n.caption!=='string'||n.caption.length>4500)throw x.error('Action draft invalid.');action=true;return {id:n.id,kind:n.kind,platform:n.platform,caption:n.caption}}
+  if(action)throw x.error('Action draft harus menjadi node terakhir.');
+  if(n.kind==='source'&&['browser','openshorts','worker'].includes(n.value))return {id:n.id,kind:n.kind,value:n.value};
+  if(n.kind==='tag'&&typeof n.value==='string'&&n.value.trim()&&n.value.length<=80)return {id:n.id,kind:n.kind,value:n.value.trim().toLowerCase()};
+  if(n.kind==='score'&&Number.isFinite(n.value)&&n.value>=0&&n.value<=100)return {id:n.id,kind:n.kind,value:n.value};
+  if(n.kind==='size'&&Number.isSafeInteger(n.value)&&n.value>=12&&n.value<=80000000)return {id:n.id,kind:n.kind,value:n.value};
+  throw x.error('Condition invalid.');
+ });
+ if(!action)throw x.error('Satu action draft diperlukan.');
+ return {name:d.name.trim(),enabled:d.enabled,trigger:d.trigger,nodes};
+}
+async function execute(e,x,id,row,dry,mediaId=null,automatic=false){
+ const w=parse(row.value),key=prefix+id;
+ if(!dry&&!w.enabled)throw x.error('Workflow nonaktif.',409);
+ if(automatic&&w.trigger!=='approved_scan')return {skipped:true};
+ if(w.trigger==='manual'&&!mediaId)throw x.error('Pilih media untuk trigger manual.');
+ const cursorKey='studio:workflow-cursor:'+id;
+ const cursor=(!mediaId&&!dry?(await x.one(e,'SELECT value FROM settings WHERE key=?',cursorKey))?.value:'')||'';
+ const rows=await x.all(e,"SELECT m.id,m.name,m.source,m.size,s.value AS metadata FROM media m LEFT JOIN settings s ON s.key='studio:metadata:'||m.id WHERE m.state='approved' AND "+(mediaId?'m.id=?':'m.id>?')+" ORDER BY m.id LIMIT 10",mediaId||cursor);
+ const action=w.nodes.at(-1),results=[],stmts=[],time=x.now(),runId=x.id();
+ for(const m of rows){
+  let meta={};try{meta=JSON.parse(m.metadata)||{}}catch{}
+  const steps=[];let pass=true;
+  for(const n of w.nodes.slice(0,-1)){
+   const ok=n.kind==='source'?m.source===n.value:n.kind==='tag'?String(meta.tags||'').toLowerCase().split(/[,;]+/).map(t=>t.trim()).includes(n.value):n.kind==='score'?typeof meta.score==='number'&&meta.score>=n.value:m.size<=n.value;
+   steps.push({node:n.id,ok});if(!ok){pass=false;break}
+  }
+  const existing=pass&&!!await x.one(e,'SELECT id FROM posts WHERE media_id=? AND platform=? LIMIT 1',m.id,action.platform);
+  const item={mediaId:m.id,name:m.name,steps,status:!pass?'filtered':existing?'duplicate':dry?'would_create':'pending'};
+  results.push(item);if(!pass||existing||dry)continue;
+  const postId=x.id();item.postId=postId;
+  stmts.push({item,stmt:e.DB.prepare("INSERT OR IGNORE INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated,made_for_kids) SELECT ?,?,?,?,?,'private',?,'draft',?,0 WHERE EXISTS(SELECT 1 FROM media WHERE id=? AND state='approved') AND NOT EXISTS(SELECT 1 FROM posts WHERE media_id=? AND platform=?) AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)").bind(postId,m.id,action.platform,m.name.replace(/\.[^.]+$/,'').slice(0,100)||'Untitled clip',action.caption,time,time,m.id,m.id,action.platform,key,row.value)});
+ }
+ if(dry)return {dryRun:true,results,created:0};
+ // Store run evidence in the same D1 transaction. The per-row status is reconstructed
+ // from the generated post ID; no post means skipped due to a concurrent change.
+ const run={id:runId,workflowId:id,name:w.name,revision:w.revision,at:time,automatic,results};
+ const statements=[...stmts.map(v=>v.stmt),e.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)").bind(history+runId,JSON.stringify(run),key,row.value)];
+ if(!mediaId)statements.push(e.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(cursorKey,rows.length===10?rows.at(-1).id:'',key,row.value));
+ statements.push(e.DB.prepare("DELETE FROM settings WHERE key IN (SELECT key FROM settings WHERE key LIKE 'studio:workflow-run:%' ORDER BY CAST(json_extract(value,'$.at') AS INTEGER) DESC,key DESC LIMIT -1 OFFSET 100)"));
+ const out=await e.DB.batch(statements);if(!out[stmts.length].meta?.changes)throw x.error('Workflow berubah. Muat ulang.',409);
+ let created=0;stmts.forEach((v,i)=>{if(out[i].meta?.changes){v.item.status='created';created++}else v.item.status='skipped'});
+ return {...run,created};
+}
+export async function workflowRoute(req,e,x,u){
+ const p=u.pathname;
+ if(req.method==='GET'&&p==='/api/studio/workflows'){
+  const rows=await x.all(e,"SELECT key,value FROM settings WHERE key LIKE 'studio:workflow:%' ORDER BY key LIMIT 30");return {rows:rows.map(r=>({id:r.key.slice(prefix.length),...parse(r.value)}))};
+ }
+ if(req.method==='GET'&&p==='/api/studio/workflows/history'){
+  const rows=await x.all(e,"SELECT value FROM settings WHERE key LIKE 'studio:workflow-run:%' ORDER BY CAST(json_extract(value,'$.at') AS INTEGER) DESC,key DESC LIMIT 20");
+  const runs=rows.map(r=>parse(r.value));for(const run of runs)for(const item of run.results)if(item.status==='pending'){item.status=await x.one(e,'SELECT id FROM posts WHERE id=?',item.postId)?'created':'skipped_or_removed'}
+  return {rows:runs};
+ }
+ if(req.method!=='POST')throw x.error('Not found.',404);
+ const d=await x.body(req);if(!valid(d.id))throw x.error('Workflow ID invalid.');
+ const row=await get(e,x,d.id),v=row?parse(row.value):null;
+ if(p==='/api/studio/workflows/run'){
+  if(!row||typeof d.dryRun!=='boolean'||(!d.dryRun&&d.confirm!==true)||(d.mediaId!=null&&!valid(d.mediaId)))throw x.error('Workflow/run invalid.');
+  return execute(e,x,d.id,row,d.dryRun,d.mediaId||null);
+ }
+ if(p!=='/api/studio/workflows'||d.confirm!==true||!Number.isInteger(d.revision)||d.revision!==(v?.revision||0))throw x.error('Konfirmasi atau revisi workflow invalid.',409);
+ if(d.action==='delete'){if(!row)throw x.error('Workflow tidak ditemukan.',404);const r=await x.run(e,'DELETE FROM settings WHERE key=? AND value=?',prefix+d.id,row.value);if(!r.meta?.changes)throw x.error('Workflow berubah.',409);return {ok:true}}
+ if(d.action!=='save')throw x.error('Action invalid.');
+ const next={...validate(d.workflow,x),revision:d.revision+1},raw=JSON.stringify(next);
+ const r=row?await x.run(e,'UPDATE settings SET value=? WHERE key=? AND value=?',raw,prefix+d.id,row.value):await x.run(e,"INSERT OR IGNORE INTO settings(key,value) SELECT ?,? WHERE (SELECT COUNT(*) FROM settings WHERE key LIKE 'studio:workflow:%')<30",prefix+d.id,raw);
+ if(!r.meta?.changes)throw x.error('Konflik atau batas 30 workflow.',409);return {id:d.id,...next};
+}
+export async function workflowTick(e,x){
+ // Global minute lease: prevents overlapping cron invocations and caps work.
+ const t=x.now(),slot=String(Math.floor(t/300)),k='studio:workflow-tick';
+ const claim=await x.run(e,"INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE CAST(settings.value AS INTEGER)<CAST(excluded.value AS INTEGER)",k,slot);
+ if(!claim.meta?.changes)return;
+ const rows=await x.all(e,"SELECT key,value FROM settings WHERE key LIKE 'studio:workflow:%' AND json_extract(value,'$.enabled')=1 AND json_extract(value,'$.trigger')='approved_scan' ORDER BY key LIMIT 30");
+ if(!rows.length)return;
+ const cur=(await x.one(e,"SELECT value FROM settings WHERE key='studio:workflow-roundrobin'"))?.value||'',row=rows.find(r=>r.key>cur)||rows[0];
+ await execute(e,x,row.key.slice(prefix.length),row,false,null,true);
+ await x.run(e,"INSERT INTO settings(key,value) VALUES('studio:workflow-roundrobin',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",row.key);
+}

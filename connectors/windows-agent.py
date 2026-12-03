@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """PostForge 06A agent: local discovery, durable inventory and scoped heartbeat.
-No file uploads or publication. No source modification. Python 3.8+.
+Opt-in scoped ingest; no publication or source modification. Python 3.8+.
 """
 import argparse
+import hashlib
+import uuid
 import json
 import os
 import pathlib
@@ -17,7 +19,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.7.0"
+VERSION = "0.7.1"
 STATES = ("stabilizing", "ready", "blocked_storage", "oversize", "needs_review", "missing", "paused")
 LIMIT = 1000
 
@@ -55,9 +57,9 @@ def config(path):
         if type(v) is not int or not lo <= v <= hi:
             raise ValueError("Invalid " + key)
         return v
-    if data.get("allow_upload", False) is not False:
-        raise ValueError("06A cannot upload; keep allow_upload false.")
-    return {"origin": origin, "id": data["worker_id"], "roots": roots,
+    if type(data.get("allow_upload", False)) is not bool:
+        raise ValueError("allow_upload must be boolean.")
+    return {"upload": data.get("allow_upload", False), "origin": origin, "id": data["worker_id"], "roots": roots,
             "scan": bounded("scan_seconds", 30, 10, 3600),
             "stable": bounded("stable_seconds", 120, 30, 3600),
             "heartbeat": bounded("heartbeat_seconds", 30, 15, 60),
@@ -112,6 +114,7 @@ def connect(path):
         path TEXT PRIMARY KEY,size INTEGER,mtime INTEGER,first_seen REAL,
         state TEXT NOT NULL,metadata TEXT,updated REAL)""")
     db.execute("CREATE TABLE IF NOT EXISTS control(key TEXT PRIMARY KEY,value TEXT)")
+    db.execute("""CREATE TABLE IF NOT EXISTS transfers(path TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, state TEXT, attempts INTEGER, next_try REAL, lease REAL, owner TEXT, remote_id TEXT, offset INTEGER)""")
     db.commit()
     return db
 
@@ -198,7 +201,10 @@ def scan(db, cfg, storage=False, now=None, probe_fn=probe):
 
 def counts(db):
     values = dict(db.execute("SELECT state,COUNT(*) FROM inventory GROUP BY state"))
-    return {s: values.get(s, 0) for s in STATES}
+    result = {s: values.get(s, 0) for s in STATES}
+    result.update(dict(db.execute("SELECT t.state,COUNT(*) FROM transfers t JOIN inventory i ON t.path=i.path AND t.size=i.size AND t.mtime=i.mtime WHERE t.state IN ('transferred','retrying') GROUP BY t.state")))
+    result['transfer_review'] = db.execute("SELECT COUNT(*) FROM transfers t JOIN inventory i ON t.path=i.path AND t.size=i.size AND t.mtime=i.mtime WHERE t.state='review'").fetchone()[0]
+    return result
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -220,9 +226,107 @@ def report(cfg, db, token):
     return result
 
 
+
+PART = 5 * 1024 * 1024
+
+def ingest_request(cfg, token, action, data, **params):
+    query = urllib.parse.urlencode({"agent": cfg["id"], **params})
+    binary = isinstance(data, bytes)
+    req = urllib.request.Request(cfg["origin"] + "/api/v1/agent/ingest/" + action + "?" + query,
+        data=data if binary else json.dumps(data).encode(),
+        headers={"Authorization": "Bearer " + token,
+                 "Content-Type": "application/octet-stream" if binary else "application/json"})
+    with urllib.request.build_opener(NoRedirect()).open(req, timeout=40) as response:
+        return json.loads(response.read(32768))
+
+def transfer_one(db, cfg, token, clock=time.time, send=ingest_request):
+    if paused(db) or not cfg.get("upload"):
+        return False
+    now = clock()
+    owner = uuid.uuid4().hex
+    # Claim one current stable file; same DB survives restart. Expired lease recoverable.
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        row = db.execute("""SELECT i.path,i.size,i.mtime,CASE WHEN t.size=i.size AND t.mtime=i.mtime THEN COALESCE(t.attempts,0) ELSE 0 END
+          FROM inventory i LEFT JOIN transfers t ON t.path=i.path
+          WHERE i.state='ready' AND (t.path IS NULL OR (t.lease<=? AND ((t.size!=i.size OR t.mtime!=i.mtime) OR (t.state NOT IN ('transferred','review') AND t.next_try<=?))))
+          ORDER BY i.path LIMIT 1""", (now,now)).fetchone()
+        if not row:
+            db.commit()
+            return False
+        name,size,mtime,attempts = row
+        db.execute("""INSERT INTO transfers VALUES(?,?,?,'uploading',?,0,?,?,NULL,0)
+          ON CONFLICT(path) DO UPDATE SET size=excluded.size,mtime=excluded.mtime,state='uploading',attempts=excluded.attempts,next_try=0,lease=excluded.lease,owner=excluded.owner,remote_id=NULL,offset=0""",
+          (name,size,mtime,attempts,now+1200,owner))
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    path=pathlib.Path(name)
+    def verify():
+        if unsafe(path) or any(unsafe(p) for p in path.parents):
+            raise ValueError("unsafe path")
+        st=path.stat()
+        if (st.st_size,st.st_mtime_ns)!=(size,mtime):
+            raise ValueError("changed")
+    def checkpoint(remote,offset):
+        result=db.execute("UPDATE transfers SET remote_id=?,offset=?,lease=? WHERE path=? AND owner=?",(remote,offset,clock()+1200,name,owner))
+        db.commit()
+        if result.rowcount!=1:
+            raise ValueError("lease lost")
+    def finish(state,delay=0):
+        db.execute("UPDATE transfers SET state=?,attempts=?,next_try=?,lease=0 WHERE path=? AND owner=?",(state,attempts+1,clock()+delay,name,owner))
+        db.commit()
+    try:
+        verify()
+        hashes=[]
+        with path.open("rb") as f:
+            while True:
+                b=f.read(PART)
+                if not b: break
+                hashes.append(hashlib.sha256(b).hexdigest())
+        verify()
+        # Server's acknowledged manifest fingerprint identifies the same bytes across restart.
+        clean=re.sub(r"[^A-Za-z0-9._-]","_",path.stem)[:190]+".mp4"
+        v=send(cfg,token,"start",{"name":clean,"size":size,"hashes":hashes})
+        remote=v.get("id")
+        offset=v.get("offset")
+        if not isinstance(remote,str) or not re.fullmatch(r"[a-f0-9-]{36}",remote) or type(offset) is not int or not 0<=offset<=size or (offset!=size and offset%PART):
+            raise ValueError("invalid checkpoint")
+        checkpoint(remote,offset)
+        with path.open("rb") as f:
+            while offset<size:
+                if paused(db):
+                    finish("retrying",0)
+                    return False
+                verify()
+                f.seek(offset)
+                b=f.read(PART)
+                n=offset//PART
+                if hashlib.sha256(b).hexdigest()!=hashes[n]:
+                    raise ValueError("changed")
+                v=send(cfg,token,"part",b,id=remote,part=n+1)
+                if v.get("id")!=remote or v.get("offset")!=offset+len(b):
+                    raise ValueError("invalid part receipt")
+                offset+=len(b)
+                checkpoint(remote,offset)
+        verify()
+        v=send(cfg,token,"complete",{"id":remote})
+        if v.get("receipt") is not True or v.get("id")!=remote or v.get("offset")!=size or v.get("state") not in ("review","approved"):
+            raise ValueError("receipt not verified")
+        finish("transferred")
+        return True
+    except urllib.error.HTTPError as err:
+        # Auth/validation/expired-session conflicts require an owner review after bounded retries.
+        finish("review" if attempts>=4 or err.code in (400,401,403,404,413) else "retrying",min(3600,30*2**min(attempts,7)))
+    except (OSError, ValueError, KeyError, TypeError):
+        finish("review" if attempts>=4 else "retrying",min(3600,30*2**min(attempts,7)))
+    return False
+
+
 def run(cfg, path, token, once=False):
     stop = threading.Event()
-    storage = {"enabled": False, "max": cfg["max"]}
+    storage = {"enabled": False, "max": cfg["max"], "ingest": False}
     def heartbeat():
         db = connect(path)
         try:
@@ -230,11 +334,13 @@ def run(cfg, path, token, once=False):
                 try:
                     v = report(cfg, db, token)
                     storage["enabled"] = v["storageEnabled"]
+                    storage["ingest"] = v.get("ingestEnabled") is True
                     if type(v.get("maxFileBytes")) is int and 12 <= v["maxFileBytes"] <= 80000000:
                         storage["max"] = min(cfg["max"], v["maxFileBytes"])
                     print("Heartbeat accepted; storage:", storage["enabled"], flush=True)
                 except (OSError, ValueError, urllib.error.URLError):
                     storage["enabled"] = False
+                    storage["ingest"] = False
                     print("Heartbeat failed (network, enrollment or response).", flush=True)
                 if once:
                     break
@@ -248,11 +354,15 @@ def run(cfg, path, token, once=False):
             # Read server availability before the scan, then report current inventory.
             heartbeat()
             scan(db, {**cfg, 'max': storage['max']}, storage['enabled'])
+            if storage['enabled'] and storage['ingest']:
+                transfer_one(db, cfg, token)
             heartbeat()
             return
         thread.start()
         while True:
             scan(db, {**cfg, "max": storage["max"]}, storage["enabled"])
+            if storage["enabled"] and storage["ingest"]:
+                transfer_one(db, cfg, token)
             stop.wait(cfg["scan"])
     finally:
         stop.set()
@@ -279,7 +389,7 @@ def main(argv=None):
         if args.command == "doctor":
             print(json.dumps({"version": VERSION, "folders": len(cfg["roots"]), "ffprobe": bool(shutil.which("ffprobe")),
                               "token_configured": bool(re.fullmatch(r"pfa_[A-Za-z0-9_-]{43}", os.environ.get("POSTFORGE_AGENT_TOKEN", ""))),
-                              "upload_supported": False}))
+                              "upload_supported": cfg.get("upload", False)}))
             return 0 if shutil.which("ffprobe") else 2
         if args.command == "scan":
             files = list(candidates(cfg["roots"]))
@@ -298,6 +408,7 @@ def main(argv=None):
                 db.commit()
             if args.command == "retry":
                 db.execute("UPDATE inventory SET metadata=NULL,state='stabilizing',first_seen=? WHERE state='needs_review'", (time.time(),))
+                db.execute("UPDATE transfers SET state='retrying',attempts=0,next_try=0 WHERE state IN ('review','retrying') AND lease<=?", (time.time(),))
                 db.commit()
             print(json.dumps({"version": VERSION, "paused": paused(db), "counts": counts(db), "upload_supported": False}))
         finally:

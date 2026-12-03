@@ -125,3 +125,5 @@ Batch 05C: recurring WIB slot templates, exception dates, weekday drag/drop and 
 0.6.3: opt-in atomic scheduling limits, CSV preview and bulk dates, missed schedule recovery, WIB planner. R2 unchanged.
 
 Batch 06A: [Windows agent foundation](connectors/AGENT.md), local inventory and scoped heartbeat only. R2 remains opt-in.
+
+Batch 06B–06F: opt-in resumable agent ingest and linear workflow builder with condition drag/drop, private draft actions, dry run and bounded history. R2 remains opt-in; actual Windows/R2 validation pending.

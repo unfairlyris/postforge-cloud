@@ -566,3 +566,46 @@ test('scoped Windows agent: identity isolation, no storage, rotation and revocat
  assert.equal((await heartbeat(rotated.token)).status,401);assert.equal((await heartbeat(b.token,'win2')).status,200);
  assert.equal(db.prepare('SELECT COUNT(*) n FROM media').get().n,0);assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,0);
 });
+
+test('scoped agent ingest: opt-in, isolation, resumable parts, verified receipt and R2 disabled',async()=>{
+ const {e,db,objects}=setup();e.MAX_STORAGE_BYTES='20000000';const multipart=new Map(),metadata=new Map();let writes=0;
+ e.MEDIA.head=async k=>objects.has(k)?{size:objects.get(k).byteLength,customMetadata:metadata.get(k)}:null;
+ e.MEDIA.createMultipartUpload=async(k,opt)=>{const uploadId=crypto.randomUUID();multipart.set(uploadId,{k,parts:new Map(),meta:opt.customMetadata});return {uploadId}};
+ e.MEDIA.resumeMultipartUpload=(k,id)=>({async uploadPart(n,b){const v=multipart.get(id);assert.equal(v.k,k);writes++;const etag='etag-'+n;v.parts.set(n,{b:new Uint8Array(b),etag});return {partNumber:n,etag}},async complete(parts){const v=multipart.get(id),buffers=parts.map(p=>{const item=v.parts.get(p.partNumber);assert.equal(item.etag,p.etag);return item.b});objects.set(k,await new Blob(buffers).arrayBuffer());metadata.set(k,v.meta);multipart.delete(id);return {size:objects.get(k).byteLength}},async abort(){multipart.delete(id)}});
+
+ const make=async(id,ingest)=>await(await call(e,'/api/studio/agents',{method:'POST',data:{action:'enroll',id,label:id,confirm:true,ingest}})).json();
+ const a=await make('a',true),b=await make('b',true),c=await make('c',false);
+ const bytes=new Uint8Array(5*1024*1024+17).fill(9),hash=async b=>Buffer.from(await crypto.subtle.digest('SHA-256',b)).toString('hex'),part=bytes.slice(0,5*1024*1024),last=bytes.slice(part.length);
+ const data={name:'clip.mp4',size:bytes.length,hashes:[await hash(part),await hash(last)]};
+ const send=(agent,action,d,env=e,params='',raw)=>call(env,'/api/v1/agent/ingest/'+action+'?agent='+agent.id+params,{method:'POST',auth:null,data:d,raw,headers:{authorization:'Bearer '+agent.token,...(raw?{'content-type':'application/octet-stream','content-length':String(raw.length)}:{})}});
+ assert.equal((await send(c,'start',data)).status,401);
+ assert.equal((await send(a,'start',data,{...e,MEDIA:undefined})).status,503);
+ const s=await(await send(a,'start',data)).json();assert.equal(s.state,'uploading');assert.equal(s.offset,0);
+ assert.equal((await send(b,'complete',{id:s.id})).status,404);
+ const p=await send(a,'part',undefined,e,'&id='+s.id+'&part=1',part);assert.equal(p.status,200);assert.equal((await p.json()).offset,part.length);
+ assert.equal((await(await send(a,'start',data)).json()).offset,part.length);
+ assert.equal((await send(a,'part',undefined,e,'&id='+s.id+'&part=2',last)).status,200);
+ const final=await(await send(a,'complete',{id:s.id})).json();assert.equal(final.receipt,true);assert.equal(final.state,'review');assert.equal(final.offset,bytes.length);
+ assert.equal((await(await send(a,'start',data)).json()).receipt,true);
+ assert.equal(db.prepare('SELECT source FROM media WHERE id=?').get(s.id).source,'openshorts');
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,0);
+ objects.delete(s.id);assert.equal((await send(a,'complete',{id:s.id})).status,409);
+});
+test('workflow validation, dry run, filtered media, private draft, dedup, history and revision',async()=>{
+ const {e,db}=setup(),now=Math.floor(Date.now()/1000),path='/api/studio/workflows';
+ for(const [id,source,state] of [['wf-m1','openshorts','approved'],['wf-m2','browser','approved'],['wf-m3','openshorts','review']])db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES(?,?,?,?,?,?)").run(id,id+'.mp4',100,state,now,source);
+ const w={name:'Clips',trigger:'approved_scan',enabled:true,nodes:[{id:'n1',kind:'source',value:'openshorts'},{id:'n2',kind:'draft',platform:'instagram',caption:'Test'}]};
+ const post=(suffix,data)=>call(e,path+suffix,{method:'POST',data});
+ assert.equal((await call(e,path,{auth:null})).status,401);
+ assert.equal((await post('',{action:'save',id:'flow1',revision:0,confirm:true,workflow:{...w,nodes:[...w.nodes].reverse()}})).status,400);
+ assert.equal((await post('',{action:'save',id:'flow1',revision:0,confirm:true,workflow:w})).status,200);
+ assert.equal((await post('',{action:'save',id:'flow1',revision:0,confirm:true,workflow:w})).status,409);
+ const dry=await(await post('/run',{id:'flow1',dryRun:true})).json();assert.equal(dry.dryRun,true);assert.deepEqual(dry.results.map(r=>r.status),['would_create','filtered']);assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,0);
+ assert.equal((await post('/run',{id:'flow1',dryRun:false})).status,400);
+ const run=await(await post('/run',{id:'flow1',dryRun:false,confirm:true})).json();assert.equal(run.created,1);
+ assert.equal(db.prepare('SELECT state FROM posts').get().state,'draft');assert.equal(db.prepare('SELECT privacy FROM posts').get().privacy,'private');
+ const again=await(await post('/run',{id:'flow1',dryRun:false,confirm:true,mediaId:'wf-m1'})).json();assert.equal(again.created,0);
+ const history=await(await call(e,path+'/history')).json();assert.equal(history.rows.length,2);assert.ok(history.rows.some(r=>r.results.some(v=>v.status==='created')));
+ assert.equal((await post('',{action:'delete',id:'flow1',revision:1,confirm:true})).status,200);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,1);
+});

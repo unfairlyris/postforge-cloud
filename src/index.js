@@ -1,4 +1,5 @@
-import {agentOwner,agentHeartbeat} from './worker-agents.js';
+import {workflowRoute,workflowTick} from './workflows.js';
+import {agentOwner,agentHeartbeat,ingestIdentity} from './worker-agents.js';
 import {assetRoute} from './assets.js';
 import {uploadRoute} from './uploads.js';
 import {limitGuard,wibStart} from './monitor.js';
@@ -177,7 +178,7 @@ async function yt(e,p){const preupload=await setting(e,'studio:preupload:'+p.id)
 }
 async function tick(e){
  if(await setting(e,'paused')!=='0'||!e.MEDIA)return;
- const t=now();if(t%300<60){try{await runRules(e,{one,all,run,now,id,audit})}catch{console.warn('Draft rule execution failed')}}
+ const t=now();if(t%300<60){try{await workflowTick(e,{one,all,run,now,id,error})}catch{console.warn('Workflow execution failed')}try{await runRules(e,{one,all,run,now,id,audit})}catch{console.warn('Draft rule execution failed')}}
  const eligible="(due<=? OR (due<=? AND EXISTS(SELECT 1 FROM settings WHERE key='studio:preupload:'||posts.id AND value='1')))";
  const unpaused="(platform!='youtube' OR NOT EXISTS(SELECT 1 FROM settings WHERE key='studio:account-pause:'||"+postAccountSQL+" AND value='1'))";
  const limit=limitGuard();
@@ -206,6 +207,7 @@ async function tick(e){
 }
 async function handler(req,e){const u=new URL(req.url),p=u.pathname;const method=req.method;
   const sx={one,all,run,body,now,id,error,accessToken,random,b64,sha,equal,audit,channelBinding,verifiedAccess,accountList,accountAccess,seal,unseal,range};
+  if(['/api/v1/agent/ingest/start','/api/v1/agent/ingest/part','/api/v1/agent/ingest/complete'].includes(p)){origin(req,e);const agentId=await ingestIdentity(req,e,sx,u);const v=new URL(u);v.pathname=p.replace('/api/v1/agent/ingest/','/api/studio/uploads/');return json(await uploadRoute(req,e,{...sx,maxFile,maxStorage,agentId},v));}
   if(p==='/api/v1/agent/heartbeat'){origin(req,e);return json(await agentHeartbeat(req,e,sx));}
   if(p==='/api/v1/worker/heartbeat'&&method==='POST'){origin(req,e);if(!e.WORKER_TOKEN||e.WORKER_TOKEN.length<32||!await equal(req.headers.get('authorization'),'Bearer '+e.WORKER_TOKEN))throw error('Worker access denied.',401);return json(await heartbeat(req,e,sx));}
   if(['/api/v1/status','/api/v1/media','/api/v1/posts'].includes(p)){origin(req,e);return json(await external(req,e,sx));}
@@ -219,6 +221,7 @@ async function handler(req,e){const u=new URL(req.url),p=u.pathname;const method
   if(method==='POST'){if(req.headers.get('origin')!==origin(req,e))throw error('Origin denied.',403);}
   if(p==='/api/studio/tiktok'||p.startsWith('/api/studio/tiktok/')){const v=await tiktokRoute(req,e,sx,u);return v.redirect?new Response(null,{status:303,headers:{location:v.redirect,'cache-control':'no-store','referrer-policy':'no-referrer'}}):json(v);}
   if(p==='/api/studio/meta'||p.startsWith('/api/studio/meta/')){const v=await metaRoute(req,e,sx,u);return v.redirect?new Response(null,{status:303,headers:{location:v.redirect,'cache-control':'no-store','referrer-policy':'no-referrer'}}):json(v);}
+  if(p==='/api/studio/workflows'||p.startsWith('/api/studio/workflows/'))return json(await workflowRoute(req,e,sx,u));
   if(p==='/api/studio/agents')return json(await agentOwner(req,e,sx,u));
   if(p==='/api/studio/assets'||p.startsWith('/api/studio/assets/')){const v=await assetRoute(req,e,sx,u);return v instanceof Response?v:json(v);}
   if(p==='/api/studio/uploads'||p.startsWith('/api/studio/uploads/'))return json(await uploadRoute(req,e,{...sx,maxFile,maxStorage},u));
