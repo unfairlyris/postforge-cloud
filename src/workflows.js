@@ -26,7 +26,7 @@ function validateGraph(g,nodes,x){
  const byId=new Map(nodes.map(n=>[n.id,n])),ports=new Set(),out=new Map();
  if(!g||!byId.has(g.entry)||!Array.isArray(g.edges)||g.edges.length>16)throw x.error('Graph invalid.');
  const edges=g.edges.map(e=>{
-  if(!e||!byId.has(e.from)||!byId.has(e.to)||e.from===e.to||byId.get(e.from).kind==='draft'||!['true','false'].includes(e.port))throw x.error('Koneksi graph invalid.');
+  if(!e||!byId.has(e.from)||!byId.has(e.to)||e.from===e.to||!(byId.get(e.from).kind==='draft'?['next']:['true','false']).includes(e.port))throw x.error('Koneksi graph invalid.');
   const k=e.from+':'+e.port;if(ports.has(k))throw x.error('Satu koneksi per port.');ports.add(k);
   if(!out.has(e.from))out.set(e.from,[]);out.get(e.from).push(e.to);
   return {from:e.from,port:e.port,to:e.to};
@@ -39,6 +39,9 @@ function validateGraph(g,nodes,x){
  }
  visit(g.entry);
  if(seen.size!==nodes.length)throw x.error('Semua node harus terhubung dari entry.');
+ // Every potential path must target a platform at most once, even if conditions later diverge.
+ function checkPath(id,used){const n=byId.get(id),next=new Set(used);if(n.kind==='draft'){if(next.has(n.platform))throw x.error('Platform draft duplikat pada satu jalur.');next.add(n.platform)}for(const to of out.get(id)||[])checkPath(to,next)}
+ checkPath(g.entry,new Set());
  const layout=Object.create(null);
  if(g.layout!==undefined){
   if(!g.layout||typeof g.layout!=='object'||Array.isArray(g.layout))throw x.error('Layout invalid.');
@@ -50,20 +53,20 @@ function condition(n,m,meta){
  return n.kind==='source'?m.source===n.value:n.kind==='tag'?String(meta.tags||'').toLowerCase().split(/[,;]+/).map(t=>t.trim()).includes(n.value):n.kind==='score'?typeof meta.score==='number'&&meta.score>=n.value:m.size<=n.value;
 }
 function traverse(w,m,meta){
- const steps=[];
+ const steps=[],actions=[];
  if(!w.graph){
-  for(const n of w.nodes.slice(0,-1)){const ok=condition(n,m,meta);steps.push({node:n.id,ok});if(!ok)return {steps,action:null}}
-  return {steps,action:w.nodes.at(-1)};
+  for(const n of w.nodes.slice(0,-1)){const ok=condition(n,m,meta);steps.push({node:n.id,ok});if(!ok)return {steps,actions}}
+  return {steps,actions:[{action:w.nodes.at(-1),steps:[...steps]}]};
  }
- const byId=new Map(w.nodes.map(n=>[n.id,n])),edges=new Map(w.graph.edges.map(e=>[e.from+':'+e.port,e.to]));
+ const byId=new Map(w.nodes.map(n=>[n.id,n])),edges=new Map(w.graph.edges.map(e=>[e.from+':'+e.port,e.to])),used=new Set();
  let current=w.graph.entry;
  for(let i=0;current&&i<w.nodes.length;i++){
   const n=byId.get(current);if(!n)throw Error('Invalid stored workflow graph.');
-  if(n.kind==='draft')return {steps,action:n};
+  if(n.kind==='draft'){if(used.has(n.platform))throw Error('Duplicate stored draft platform.');used.add(n.platform);actions.push({action:n,steps:[...steps]});current=edges.get(n.id+':next');continue}
   const ok=condition(n,m,meta);steps.push({node:n.id,ok,branch:ok?'true':'false'});current=edges.get(n.id+':'+String(ok));
  }
  if(current)throw Error('Invalid stored workflow cycle.');
- return {steps,action:null};
+ return {steps,actions};
 }
 const mediaSelect="SELECT m.id,m.name,m.source,m.size,s.value AS metadata FROM media m LEFT JOIN settings s ON s.key='studio:metadata:'||m.id WHERE m.state='approved' AND NOT EXISTS(SELECT 1 FROM settings WHERE key IN ('studio:trash:'||m.id,'studio:deleting:'||m.id))";
 const mediaSnapshot=m=>JSON.stringify([m.id,m.name,m.source,m.size,m.metadata]);
@@ -76,13 +79,14 @@ async function queueApproval(e,x,id,row,mediaId){
  const w=parse(row.value);if(!w.enabled||!w.requireApproval||w.trigger!=='manual'||!valid(mediaId))throw x.error('Workflow/approval tidak aktif.',409);
  const m=await x.one(e,mediaSelect+" AND m.id=?",mediaId);if(!m)throw x.error('Media approved tidak ditemukan.',404);
  let meta={};try{meta=JSON.parse(m.metadata)||{}}catch{}
- const {steps,action}=traverse(w,m,meta);
- if(!action||await x.one(e,'SELECT id FROM posts WHERE media_id=? AND platform=? LIMIT 1',m.id,action.platform))throw x.error('Tidak ada draft baru yang dapat diajukan.',409);
+ const {steps,actions}=traverse(w,m,meta),proposed=[];
+ for(const {action,steps} of actions){if(!await x.one(e,'SELECT id FROM posts WHERE media_id=? AND platform=? LIMIT 1',m.id,action.platform))proposed.push({platform:action.platform,caption:action.caption,actionNode:action.id,steps})}
+ if(!proposed.length)throw x.error('Tidak ada draft baru yang dapat diajukan.',409);
  const snapshot=mediaSnapshot(m),pending=()=>x.one(e,"SELECT * FROM workflow_approvals WHERE workflow_id=? AND media_id=? AND state='pending'",id,m.id);
  const existing=await pending();
  if(existing){if(existing.workflow_json!==row.value||existing.media_json!==snapshot)throw x.error('Approval lama harus ditolak sebelum pengajuan ulang.',409);return {approval:publicApproval(existing)}}
- const approvalId=x.id(),preview={name:w.name,mediaName:m.name,platform:action.platform,caption:action.caption,actionNode:action.id,steps};
- const result=await x.run(e,"INSERT OR IGNORE INTO workflow_approvals(id,workflow_id,revision,media_id,workflow_json,media_json,preview_json,state,created) SELECT ?,?,?,?,?,?,?,'pending',? WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?) AND "+mediaGuard+" AND NOT EXISTS(SELECT 1 FROM posts WHERE media_id=? AND platform=?) AND (SELECT COUNT(*) FROM workflow_approvals)<200 AND (SELECT COUNT(*) FROM workflow_approvals WHERE state='pending')<30",approvalId,id,w.revision,m.id,row.value,snapshot,JSON.stringify(preview),x.now(),prefix+id,row.value,...mediaArgs(m),m.id,action.platform);
+ const approvalId=x.id(),preview={name:w.name,mediaName:m.name,...proposed[0],actions:proposed};
+ const result=await x.run(e,"INSERT OR IGNORE INTO workflow_approvals(id,workflow_id,revision,media_id,workflow_json,media_json,preview_json,state,created) SELECT ?,?,?,?,?,?,?,'pending',? WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?) AND "+mediaGuard+" AND (SELECT COUNT(*) FROM workflow_approvals)<200 AND (SELECT COUNT(*) FROM workflow_approvals WHERE state='pending')<30",approvalId,id,w.revision,m.id,row.value,snapshot,JSON.stringify(preview),x.now(),prefix+id,row.value,...mediaArgs(m));
  const r=result.meta?.changes?await x.one(e,'SELECT * FROM workflow_approvals WHERE id=?',approvalId):await pending();
  if(!r||r.workflow_json!==row.value||r.media_json!==snapshot)throw x.error('Batas approval tercapai atau data berubah.',409);
  return {approval:publicApproval(r)};
@@ -190,12 +194,17 @@ async function execute(e,x,id,row,dry,mediaId=null,automatic=false,approval=null
  const approvalArgs=approval?[approval.id,row.value,approval.media_json]:job?[job.id,job.claim,time]:[];
  for(const m of rows){
   let meta={};try{meta=JSON.parse(m.metadata)||{}}catch{}
-  const {steps,action}=traverse(w,m,meta);
-  const existing=action&&!!await x.one(e,'SELECT id FROM posts WHERE media_id=? AND platform=? LIMIT 1',m.id,action.platform);
+  const trace=traverse(w,m,meta);
+  const approved=approval?parse(approval.preview_json):null,allowed=approved?new Set((approved.actions||[approved]).map(a=>a.actionNode)):null;
+  const actions=trace.actions.filter(a=>!allowed||allowed.has(a.action.id));
+  if(!actions.length){results.push({mediaId:m.id,name:m.name,steps:trace.steps,status:'filtered'});continue}
+  for(const {steps,action} of actions){
+  const existing=!!await x.one(e,'SELECT id FROM posts WHERE media_id=? AND platform=? LIMIT 1',m.id,action.platform);
   const item={mediaId:m.id,name:m.name,steps,...(action?{actionNode:action.id,platform:action.platform}:{}),status:!action?'filtered':existing?'duplicate':dry?'would_create':'pending'};
   results.push(item);if(!action||existing||dry)continue;
   const postId=x.id();item.postId=postId;
   stmts.push({item,index:results.length-1,stmt:e.DB.prepare("INSERT OR IGNORE INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated,made_for_kids) SELECT ?,?,?,?,?,'private',?,'draft',?,0 WHERE "+mediaGuard+" AND NOT EXISTS(SELECT 1 FROM posts WHERE media_id=? AND platform=?) AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)"+approvalGuard+((approval||job)?" AND EXISTS(SELECT 1 FROM settings WHERE key=?)":"")).bind(postId,m.id,action.platform,m.name.replace(/\.[^.]+$/,'').slice(0,100)||'Untitled clip',action.caption,time,time,...mediaArgs(m),m.id,action.platform,key,row.value,...approvalArgs,...((approval||job)?[history+runId]:[]))});
+  }
  }
  if(dry)return {dryRun:true,results,created:0};
  // Record the definition and each actual insert outcome atomically.

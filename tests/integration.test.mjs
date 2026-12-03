@@ -811,3 +811,22 @@ test('durable workflow jobs: migration gate, replay, pause, expired lease, cance
  const first=await(await call(e,path+'/jobs')).json(),second=await(await call(e,path+'/jobs?offset=50')).json();assert.equal(first.rows.length,50);assert.equal(first.hasMore,true);assert.equal(second.rows.length,5);assert.equal(second.hasMore,false);assert.equal(first.capacity,200);assert.ok(second.rows.every(r=>!first.rows.some(q=>q.id===r.id)));
  assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,2);
 });
+
+test('multi-action path: sequential drafts, duplicate platform rejection, dry-run and approval snapshot',async()=>{
+ const {e,db}=setup(),now=Math.floor(Date.now()/1000),path='/api/studio/workflows';
+ for(const id of ['multi-a','multi-b'])db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES(?,?,?,?,?,?)").run(id,id+'.mp4',100,'approved',now,'openshorts');
+ const nodes=[{id:'one',kind:'draft',platform:'youtube',caption:'A'},{id:'two',kind:'draft',platform:'instagram',caption:'B'},{id:'three',kind:'draft',platform:'facebook',caption:'C'}],graph={entry:'one',edges:[{from:'one',port:'next',to:'two'},{from:'two',port:'next',to:'three'}]};
+ const w={name:'Multi',trigger:'manual',enabled:true,nodes,graph},post=(suffix,data)=>call(e,path+suffix,{method:'POST',data});
+ const save=(id,workflow)=>post('',{action:'save',id,revision:0,confirm:true,workflow});
+ assert.equal((await save('invalid',{...w,nodes:[nodes[0],{...nodes[1],platform:'youtube'},nodes[2]]})).status,400);
+ assert.equal((await save('multi',w)).status,200);
+ const run=(id,mediaId,dryRun)=>post('/run',{id,mediaId,dryRun,confirm:true});
+ const dry=await(await run('multi','multi-a',true)).json();assert.deepEqual(dry.results.map(r=>r.platform),['youtube','instagram','facebook']);assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,0);
+ const actual=await(await run('multi','multi-a',false)).json();assert.equal(actual.created,3);
+ assert.equal((await(await run('multi','multi-a',false)).json()).created,0);
+ db.exec(readFileSync(new URL('../migrations/0003_workflow_approvals.sql',import.meta.url),'utf8'));
+ assert.equal((await save('multi-approval',{...w,requireApproval:true})).status,200);
+ const pending=(await(await run('multi-approval','multi-b',false)).json()).approval;assert.equal(pending.preview.actions.length,3);assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,3);
+ const approved=(await(await post('/approvals',{id:pending.id,action:'approve',confirm:true})).json()).approval;assert.equal(approved.result.created,3);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM posts WHERE privacy='private' AND state='draft'").get().n,6);
+});

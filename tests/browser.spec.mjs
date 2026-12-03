@@ -294,6 +294,8 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  await page.locator('[data-ext=wf-redo]').click();
  await draftNode.focus();await draftNode.press('Enter');
  await page.locator('#wfeditor select[name="v-'+draftId+'"]').selectOption('facebook');
+ assert.equal(await page.locator('#wfeditor select[name="edge-'+draftId+'-next"]').count(),1);
+ assert.equal(await page.locator('#wfgraph [data-wf-port=next]').count(),2);
  assert.equal(await page.locator('.wf-inspector .wf-node:visible').count(),1);
  await page.locator('#wfeditor input[name=enabled]').check();
  await page.locator('#wfeditor input[name=confirm]').check();

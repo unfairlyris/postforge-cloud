@@ -151,3 +151,6 @@ No new HTTP endpoint or permission. Existing heartbeat transfer_review count is 
 
 
 0.7.16: GET /api/studio/workflows/history/detail?id=RUN_ID returns {run} with same legacy evidence handling as history list. GET jobs/approvals accepts offset=0|50|100|150 and returns rows, offset, hasMore, capacity:200 plus existing counts. Exports use owner-visible records only; no claims or credentials. No automatic deletion.
+
+
+0.7.17: graph draft node may have optional next edge (conditions retain true/false). Duplicate target platform along any path invalid; at most four distinct platform drafts per media. Results are one row per reached action (or filtered media when none). Approval preview adds actions[]; existing single-action preview remains compatible. Approve only executes actions in saved proposal. All drafts private.

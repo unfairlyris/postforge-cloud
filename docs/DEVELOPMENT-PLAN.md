@@ -142,3 +142,6 @@ Agent retry and diagnostics hardening: jitter and bounded Retry-After, redacted 
 
 
 06J.2b (0.7.16): execution history summary plus detail inspector, original immutable definition, named condition trace and JSON export. Existing approval and queue dialogs gain 50-row pagination and page export, explicit capacity, no new navigation. No automatic prune; 200-record cap remains and archival/retention policy requires a separate implementation. No extra migration or production change.
+
+
+06I.3a / 06H.3b (0.7.17): draft nodes may link via next port to additional conditions/actions. Bounded one deterministic path, at most one action per platform per path (max four), graph still capped at eight nodes; same atomic insert/evidence transaction, dry run and queue reuse. Approval preview lists each proposed new draft and execution only permits action IDs explicitly in that preview; legacy single-action approval supported. Existing canvas and inspector show NEXT port, no new page. No provider actions. CI required.
