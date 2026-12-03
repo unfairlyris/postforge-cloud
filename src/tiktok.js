@@ -160,3 +160,5 @@ export async function tiktokJob(e,x,p){
  }
  return review('TikTok job phase invalid.');
 }
+
+export {pullReady as tiktokPullReady};

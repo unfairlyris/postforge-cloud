@@ -323,12 +323,15 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  assert.match(await page.locator('#wfeditor input[name=name]').inputValue(),/copy/);
  assert.equal(await page.locator('#wfeditor input[name=enabled]').isChecked(),false);
  // Extend the existing palette and inspector; never create a duplicate editor.
- for(const [kind,defaultValue] of [['filename','clip'],['duration','60'],['orientation','portrait']]){
+ for(const [kind,defaultValue] of [['filename','clip'],['duration','60'],['orientation','portrait'],['existing_post','youtube'],['account','youtube:legacy']]){
   await page.locator('[data-ext=wf-add][data-value='+kind+']').click();
   const id=await page.locator('#wfeditor select[name=graph-entry] option').last().getAttribute('value');
   assert.equal(await page.locator('#wfeditor [name="v-'+id+'"]').inputValue(),defaultValue);
  }
- assert.equal(await page.locator('#wfgraph [data-wf-graph-node]').count(),6);
+ assert.equal(await page.locator('#wfgraph [data-wf-graph-node]').count(),8);
+ assert.equal(await page.locator('#wfeditor select option[value="youtube:UC_B"]').count(),1);
+ assert.equal(await page.locator('#wfeditor select option[value="instagram:456"]').count(),1);
+ assert.equal(await page.locator('#wfeditor select option[value="tiktok:TT_A"]').count(),1);
  assert.equal(await page.locator('.wf-inspector .wf-node:visible').count(),1);
  assert.deepEqual(flows[0],original);
  await page.locator('dialog [data-ext=wf-list]').click();

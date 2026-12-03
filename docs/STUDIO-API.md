@@ -196,3 +196,6 @@ No new HTTP endpoint or permission. Existing heartbeat transfer_review count is 
 
 
 0.7.35: workflow node kinds `filename` (nonempty substring <=80 chars, case insensitive), `duration` (maximum seconds, >0 <=86400), `orientation` (`portrait`, `landscape`, `square`). Technical conditions read existing Asset Inspector fields; missing values false. Scoped snapshot/commit guard covers technical fields for workflows using these conditions only; pre-existing queue/approval snapshots remain compatible. No publish actions.
+
+
+0.7.36: `existing_post` value is a supported platform; true includes cancelled historical posts (anti-replay). `account` value is `youtube:legacy`, `youtube:<id>`, `instagram:<numeric id>`, `facebook:<numeric id>` or `tiktok:<id>`; true means local adapter configuration, registered identity and token-row presence with provider-specific local gates. No real verification or permission check; account node does not select target or authorize publish. Missing/deconfigured/disconnected/paused YouTube/expired TikTok is false. Context snapshot is additive only for these node types. Dry run includes validated definition for named trace. Existing workflow guards remain intact.

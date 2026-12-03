@@ -1,9 +1,14 @@
+import {metaConfigured} from './meta.js';
+import {tiktokPullReady} from './tiktok.js';
 // Bounded deterministic branching workflows; no arbitrary code, network actions, or publishing.
 const prefix='studio:workflow:',history='studio:workflow-run:';
 const valid=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(v);
 const platforms=['youtube','instagram','facebook','tiktok'];
 const get=(e,x,id)=>x.one(e,'SELECT value FROM settings WHERE key=?',prefix+id);
 const parse=v=>JSON.parse(v);
+const accountTarget=v=>typeof v==='string'&&/^(?:youtube:[A-Za-z0-9_-]{1,80}|(?:instagram|facebook):[0-9]{1,32}|tiktok:[A-Za-z0-9_-]{1,128})$/.test(v);
+const contextNode=n=>n.kind==='existing_post'||n.kind==='account';
+const contextWorkflow=w=>w.nodes.some(contextNode);
 function validate(d,x){
  if(typeof d.name!=='string'||!d.name.trim()||d.name.length>100||typeof d.enabled!=='boolean'||!['manual','approved_scan'].includes(d.trigger)||!Array.isArray(d.nodes)||d.nodes.length<1||d.nodes.length>8)throw x.error('Workflow invalid.');
  if(d.requireApproval!==undefined&&typeof d.requireApproval!=='boolean')throw x.error('Approval invalid.');
@@ -21,6 +26,8 @@ function validate(d,x){
   if(n.kind==='filename'&&typeof n.value==='string'&&n.value.trim()&&n.value.length<=80)return {id:n.id,kind:n.kind,value:n.value.trim().toLowerCase()};
   if(n.kind==='duration'&&typeof n.value==='number'&&Number.isFinite(n.value)&&n.value>0&&n.value<=86400)return {id:n.id,kind:n.kind,value:n.value};
   if(n.kind==='orientation'&&['portrait','landscape','square'].includes(n.value))return {id:n.id,kind:n.kind,value:n.value};
+  if(n.kind==='existing_post'&&platforms.includes(n.value))return {id:n.id,kind:n.kind,value:n.value};
+  if(n.kind==='account'&&accountTarget(n.value))return {id:n.id,kind:n.kind,value:n.value};
   throw x.error('Condition invalid.');
  });
  if(!action)throw x.error('Satu action draft diperlukan.');
@@ -55,6 +62,7 @@ function validateGraph(g,nodes,x){
  return {entry:g.entry,edges,...(g.layout!==undefined?{layout}:{})};
 }
 function condition(n,m,meta){
+ if(contextNode(n)){try{return parse(m.context)?.[n.id]===1}catch{return false}}
  if(n.kind==='filename')return m.name.toLowerCase().includes(n.value);
  if(n.kind==='duration'||n.kind==='orientation'){
   let dimensions=[];try{dimensions=JSON.parse(m.technical)||[]}catch{}
@@ -84,10 +92,35 @@ function traverse(w,m,meta){
 // Read only technical fields: never copy subtitles or cover contents into snapshots.
 const technicalExpr=alias=>"(SELECT json_array(json_extract(value,'$.width'),json_extract(value,'$.height'),json_extract(value,'$.duration')) FROM settings WHERE key='studio:asset:'||"+alias+".id)";
 const technicalWorkflow=w=>w.nodes.some(n=>n.kind==='duration'||n.kind==='orientation');
-const mediaSelect="SELECT m.id,m.name,m.source,m.size,s.value AS metadata,"+technicalExpr('m')+" AS technical FROM media m LEFT JOIN settings s ON s.key='studio:metadata:'||m.id WHERE m.state='approved' AND NOT EXISTS(SELECT 1 FROM settings WHERE key IN ('studio:trash:'||m.id,'studio:deleting:'||m.id))";
-const mediaSnapshot=(m,w)=>JSON.stringify([m.id,m.name,m.source,m.size,m.metadata,...(technicalWorkflow(w)?[m.technical]:[])]);
-const mediaGuard=w=>"EXISTS(SELECT 1 FROM media WHERE id=? AND state='approved' AND name=? AND size=? AND source=? AND NOT EXISTS(SELECT 1 FROM settings WHERE key IN ('studio:trash:'||media.id,'studio:deleting:'||media.id)) AND (SELECT value FROM settings WHERE key='studio:metadata:'||media.id) IS ?"+(technicalWorkflow(w)?" AND "+technicalExpr('media')+" IS ?":"")+")";
-const mediaArgs=(m,w)=>[m.id,m.name,m.size,m.source,m.metadata,...(technicalWorkflow(w)?[m.technical]:[])];
+// Only bounded, validated keys/IDs are projected; no credential values are read or stored.
+const literal=s=>"'"+String(s).replaceAll("'","''")+"'";
+const postHistory=(alias,platform,exclude=[])=>"EXISTS(SELECT 1 FROM posts p WHERE p.media_id="+alias+".id AND p.platform="+literal(platform)+(exclude.length?" AND p.id NOT IN ("+exclude.map(literal).join(",")+")":"")+")";
+const postHistoryQuery='SELECT id FROM posts WHERE media_id=? AND platform=? LIMIT 1';
+// Local eligibility only. Never refresh tokens, contact providers, authorize publishing,
+// change an action's target, or infer current provider permissions from this predicate.
+function accountExpr(e,target,t){
+ if(!accountTarget(target))return '0';
+ const [platform,id]=target.split(':');
+ const token=platform==='youtube'?(id==='legacy'?'youtube':'youtube:'+id):platform==='tiktok'?'tiktok:'+id:'meta:'+target;
+ const key=platform==='youtube'?(id==='legacy'?'studio:youtube-binding':'studio:account:'+id):platform==='tiktok'?'studio:tt-account:'+id:'studio:meta-account:'+target;
+ const ready=platform==='youtube'?!!(e.GOOGLE_CLIENT_ID&&e.GOOGLE_CLIENT_SECRET):platform==='tiktok'?tiktokPullReady(e):metaConfigured(e);
+ if(!ready)return '0';
+ const identity="CASE WHEN json_valid(value) THEN json_extract(value,'$.id') END";
+ const checkId=platform==='youtube'&&id==='legacy'?"typeof("+identity+")='text' AND length("+identity+")>0":identity+"="+literal(id);
+ const expiry=platform==='tiktok'?" AND (CASE WHEN json_valid(value) THEN MAX(CASE WHEN json_type(value,'$.expiresAt') IN ('integer','real') THEN json_extract(value,'$.expiresAt') ELSE 0 END,CASE WHEN json_type(value,'$.refreshExpiresAt') IN ('integer','real') THEN json_extract(value,'$.refreshExpiresAt') ELSE 0 END) END)>"+Math.floor(t):"";
+ const kind=platform==='instagram'||platform==='facebook'?" AND (CASE WHEN json_valid(value) THEN json_extract(value,'$.platform') END)="+literal(platform):"";
+ const pause=platform==='youtube'?" AND NOT EXISTS(SELECT 1 FROM settings WHERE key="+literal('studio:account-pause:'+id)+" AND value='1')":"";
+ return "(EXISTS(SELECT 1 FROM settings WHERE key="+literal(key)+" AND "+checkId+expiry+kind+") AND EXISTS(SELECT 1 FROM oauth WHERE key="+literal(token)+")"+pause+")";
+}
+function contextExpr(w,e,t,alias,exclude=[]){
+ const nodes=w.nodes.filter(contextNode);
+ return nodes.length?"json_object("+nodes.flatMap(n=>[literal(n.id),n.kind==='existing_post'?postHistory(alias,n.value,exclude):accountExpr(e,n.value,t)]).join(",")+")":"NULL";
+}
+const mediaSelect=(w,e,t)=>"SELECT m.id,m.name,m.source,m.size,s.value AS metadata,"+technicalExpr('m')+" AS technical,"+contextExpr(w,e,t,'m')+" AS context FROM media m LEFT JOIN settings s ON s.key='studio:metadata:'||m.id WHERE m.state='approved' AND NOT EXISTS(SELECT 1 FROM settings WHERE key IN ('studio:trash:'||m.id,'studio:deleting:'||m.id))";
+const snapshotExtras=(m,w)=>[...(technicalWorkflow(w)?[m.technical]:[]),...(contextWorkflow(w)?[m.context]:[])];
+const mediaSnapshot=(m,w)=>JSON.stringify([m.id,m.name,m.source,m.size,m.metadata,...snapshotExtras(m,w)]);
+const mediaGuard=(w,e,t,exclude=[])=>"EXISTS(SELECT 1 FROM media WHERE id=? AND state='approved' AND name=? AND size=? AND source=? AND NOT EXISTS(SELECT 1 FROM settings WHERE key IN ('studio:trash:'||media.id,'studio:deleting:'||media.id)) AND (SELECT value FROM settings WHERE key='studio:metadata:'||media.id) IS ?"+(technicalWorkflow(w)?" AND "+technicalExpr('media')+" IS ?":"")+(contextWorkflow(w)?" AND "+contextExpr(w,e,t,'media',exclude)+" IS ?":"")+")";
+const mediaArgs=(m,w)=>[m.id,m.name,m.size,m.source,m.metadata,...snapshotExtras(m,w)];
 const archiveReady=async(e,x)=>!!await x.one(e,"SELECT name FROM sqlite_master WHERE type='table' AND name='workflow_archives'");
 const archiveSpec={jobs:{table:'workflow_jobs',terminal:"'succeeded','failed','cancelled'"},approvals:{table:'workflow_approvals',terminal:"'approved','rejected'"}};
 function archiveFilter(kind,archived=false){const {table}=archiveSpec[kind];return (archived?'':'NOT ')+"EXISTS(SELECT 1 FROM workflow_archives a WHERE a.kind='"+kind+"' AND a.record_id="+table+".id)"}
@@ -121,16 +154,16 @@ const publicApproval=r=>({id:r.id,workflowId:r.workflow_id,revision:r.revision,m
 async function queueApproval(e,x,id,row,mediaId){
  if(!await approvalReady(e,x))throw x.error('Migration approval belum diterapkan.',503);
  const w=parse(row.value);if(!w.enabled||!w.requireApproval||w.trigger!=='manual'||!valid(mediaId))throw x.error('Workflow/approval tidak aktif.',409);
- const m=await x.one(e,mediaSelect+" AND m.id=?",mediaId);if(!m)throw x.error('Media approved tidak ditemukan.',404);
+ const m=await x.one(e,mediaSelect(w,e,x.now())+" AND m.id=?",mediaId);if(!m)throw x.error('Media approved tidak ditemukan.',404);
  let meta={};try{meta=JSON.parse(m.metadata)||{}}catch{}
  const {steps,actions}=traverse(w,m,meta),proposed=[];
- for(const {action,steps} of actions){if(!await x.one(e,'SELECT id FROM posts WHERE media_id=? AND platform=? LIMIT 1',m.id,action.platform))proposed.push({platform:action.platform,caption:action.caption,actionNode:action.id,steps})}
+ for(const {action,steps} of actions){if(!await x.one(e,postHistoryQuery,m.id,action.platform))proposed.push({platform:action.platform,caption:action.caption,actionNode:action.id,steps})}
  if(!proposed.length)throw x.error('Tidak ada draft baru yang dapat diajukan.',409);
  const snapshot=mediaSnapshot(m,w),pending=()=>x.one(e,"SELECT * FROM workflow_approvals WHERE workflow_id=? AND media_id=? AND state='pending'",id,m.id);
  const existing=await pending();
  if(existing){if(existing.workflow_json!==row.value||existing.media_json!==snapshot)throw x.error('Approval lama harus ditolak sebelum pengajuan ulang.',409);return {approval:publicApproval(existing)}}
  const approvalId=x.id(),preview={name:w.name,mediaName:m.name,...proposed[0],actions:proposed};
- const result=await x.run(e,"INSERT OR IGNORE INTO workflow_approvals(id,workflow_id,revision,media_id,workflow_json,media_json,preview_json,state,created) SELECT ?,?,?,?,?,?,?,'pending',? WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?) AND "+mediaGuard(w)+" AND "+await capacityGuard(e,x,'approvals')+" AND (SELECT COUNT(*) FROM workflow_approvals WHERE state='pending')<30",approvalId,id,w.revision,m.id,row.value,snapshot,JSON.stringify(preview),x.now(),prefix+id,row.value,...mediaArgs(m,w));
+ const result=await x.run(e,"INSERT OR IGNORE INTO workflow_approvals(id,workflow_id,revision,media_id,workflow_json,media_json,preview_json,state,created) SELECT ?,?,?,?,?,?,?,'pending',? WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?) AND "+mediaGuard(w,e,x.now())+" AND "+await capacityGuard(e,x,'approvals')+" AND (SELECT COUNT(*) FROM workflow_approvals WHERE state='pending')<30",approvalId,id,w.revision,m.id,row.value,snapshot,JSON.stringify(preview),x.now(),prefix+id,row.value,...mediaArgs(m,w));
  const r=result.meta?.changes?await x.one(e,'SELECT * FROM workflow_approvals WHERE id=?',approvalId):await pending();
  if(!r||r.workflow_json!==row.value||r.media_json!==snapshot)throw x.error('Batas approval tercapai atau data berubah.',409);
  return {approval:publicApproval(r)};
@@ -172,9 +205,9 @@ async function jobRoute(req,e,x,u){
   if(r){if(r.workflow_id!==d.workflowId||r.media_id!==d.mediaId||r.revision!==d.revision)throw x.error('Request ID sudah digunakan.',409);return {job:jobPublic(r)}}
   const row=await get(e,x,d.workflowId),w=row?parse(row.value):null;
   if(!w||!w.enabled||w.trigger!=='manual'||w.requireApproval||w.revision!==d.revision)throw x.error('Antrean hanya untuk workflow manual aktif tanpa approval, dengan revisi sesuai.',409);
-  const m=await x.one(e,mediaSelect+" AND m.id=?",d.mediaId);if(!m)throw x.error('Media approved tidak tersedia.',404);
+  const m=await x.one(e,mediaSelect(w,e,x.now())+" AND m.id=?",d.mediaId);if(!m)throw x.error('Media approved tidak tersedia.',404);
   const t=x.now(),snapshot=mediaSnapshot(m,w);
-  const result=await x.run(e,"INSERT OR IGNORE INTO workflow_jobs(id,workflow_id,revision,media_id,workflow_json,media_json,state,created,updated,next_try) SELECT ?,?,?,?,?,?,'queued',?,?,? WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?) AND "+mediaGuard(w)+" AND "+await capacityGuard(e,x,'jobs')+" AND (SELECT COUNT(*) FROM workflow_jobs WHERE state IN ('queued','running'))<30",d.id,d.workflowId,d.revision,m.id,row.value,snapshot,t,t,t,prefix+d.workflowId,row.value,...mediaArgs(m,w));
+  const result=await x.run(e,"INSERT OR IGNORE INTO workflow_jobs(id,workflow_id,revision,media_id,workflow_json,media_json,state,created,updated,next_try) SELECT ?,?,?,?,?,?,'queued',?,?,? WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?) AND "+mediaGuard(w,e,x.now())+" AND "+await capacityGuard(e,x,'jobs')+" AND (SELECT COUNT(*) FROM workflow_jobs WHERE state IN ('queued','running'))<30",d.id,d.workflowId,d.revision,m.id,row.value,snapshot,t,t,t,prefix+d.workflowId,row.value,...mediaArgs(m,w));
   r=await x.one(e,'SELECT * FROM workflow_jobs WHERE id=?',d.id);
   if(!r||r.workflow_id!==d.workflowId||r.media_id!==d.mediaId||r.revision!==d.revision)throw x.error('Antrean penuh atau data berubah.',409);
   return {job:jobPublic(r)};
@@ -188,8 +221,8 @@ async function jobRoute(req,e,x,u){
  }else{
   const archiveGuard=await archiveReady(e,x)?" AND "+archiveFilter('jobs'):"";
   if(r.state!=='failed'||r.error==='snapshot_changed'||r.retries>=2)throw x.error('Retry tidak tersedia; buat request baru jika snapshot berubah.',409);
-  const row=await get(e,x,r.workflow_id),m=await x.one(e,mediaSelect+" AND m.id=?",r.media_id);
-  if(!row||row.value!==r.workflow_json||!m||mediaSnapshot(m,parse(row.value))!==r.media_json)throw x.error('Snapshot berubah. Buat request baru.',409);
+  const row=await get(e,x,r.workflow_id),w=row?parse(row.value):null,m=w?await x.one(e,mediaSelect(w,e,t)+" AND m.id=?",r.media_id):null;
+  if(!row||row.value!==r.workflow_json||!m||mediaSnapshot(m,w)!==r.media_json)throw x.error('Snapshot berubah. Buat request baru.',409);
   const changed=await x.run(e,"UPDATE workflow_jobs SET state='queued',attempts=0,retries=retries+1,next_try=?,updated=?,error=NULL,claim=NULL,lease_until=0 WHERE id=? AND state='failed' AND retries=? AND (SELECT COUNT(*) FROM workflow_jobs WHERE state IN ('queued','running'))<30"+archiveGuard,t,t,r.id,r.retries);
   if(!changed.meta?.changes)throw x.error('Antrean penuh atau job berubah.',409);
  }
@@ -207,8 +240,8 @@ export async function workflowJobTick(e,x){
  const j=await x.one(e,"SELECT * FROM workflow_jobs WHERE id=? AND claim=?",candidate.id,claim);if(!j)return;
  let category='execution_failed',permanent=false;
  try{
-  const row=await get(e,x,j.workflow_id),m=await x.one(e,mediaSelect+" AND m.id=?",j.media_id);
-  if(!row||row.value!==j.workflow_json||!m||mediaSnapshot(m,parse(row.value))!==j.media_json){category='snapshot_changed';permanent=true;throw Error('stale snapshot')}
+  const row=await get(e,x,j.workflow_id),w=row?parse(row.value):null,m=w?await x.one(e,mediaSelect(w,e,t)+" AND m.id=?",j.media_id):null;
+  if(!row||row.value!==j.workflow_json||!m||mediaSnapshot(m,w)!==j.media_json){category='snapshot_changed';permanent=true;throw Error('stale snapshot')}
   await execute(e,x,j.workflow_id,row,false,j.media_id,parse(row.value).trigger==='approved_scan',null,j);
  }catch{
   const failed=permanent||j.attempts>=3,at=x.now();
@@ -225,7 +258,7 @@ async function execute(e,x,id,row,dry,mediaId=null,automatic=false,approval=null
  if(w.trigger==='manual'&&!mediaId)throw x.error('Pilih media untuk trigger manual.');
  const cursorKey='studio:workflow-cursor:'+id;
  const cursor=(!mediaId&&!dry?(await x.one(e,'SELECT value FROM settings WHERE key=?',cursorKey))?.value:'')||'';
- const rows=await x.all(e,mediaSelect+" AND "+(mediaId?'m.id=?':'m.id>?')+" ORDER BY m.id LIMIT 10",mediaId||cursor);
+ const rows=await x.all(e,mediaSelect(w,e,x.now())+" AND "+(mediaId?'m.id=?':'m.id>?')+" ORDER BY m.id LIMIT 10",mediaId||cursor);
  if(approval&&(rows.length!==1||mediaSnapshot(rows[0],w)!==approval.media_json))throw x.error('Media berubah. Tolak approval dan ajukan ulang.',409);
  if(job&&(rows.length!==1||mediaSnapshot(rows[0],w)!==job.media_json))throw x.error('Snapshot job berubah.',409);
  const results=[],stmts=[],time=x.now(),runId=x.id();
@@ -233,22 +266,23 @@ async function execute(e,x,id,row,dry,mediaId=null,automatic=false,approval=null
  const approvalArgs=approval?[approval.id,row.value,approval.media_json]:job?[job.id,job.claim,time]:[];
  for(const m of rows){
   let meta={};try{meta=JSON.parse(m.metadata)||{}}catch{}
-  const trace=traverse(w,m,meta);
+  const trace=traverse(w,m,meta),ownPostIds=[];
   const approved=approval?parse(approval.preview_json):null,allowed=approved?new Set((approved.actions||[approved]).map(a=>a.actionNode)):null;
   const actions=trace.actions.filter(a=>!allowed||allowed.has(a.action.id));
   if(!actions.length){results.push({mediaId:m.id,name:m.name,steps:trace.steps,status:'filtered'});continue}
   for(const {steps,action} of actions){
-  const existing=!!await x.one(e,'SELECT id FROM posts WHERE media_id=? AND platform=? LIMIT 1',m.id,action.platform);
+  const existing=!!await x.one(e,postHistoryQuery,m.id,action.platform);
   const item={mediaId:m.id,name:m.name,steps,...(action?{actionNode:action.id,platform:action.platform}:{}),status:!action?'filtered':existing?'duplicate':dry?'would_create':'pending'};
   results.push(item);if(!action||existing||dry)continue;
   const postId=x.id();item.postId=postId;
-  stmts.push({item,index:results.length-1,stmt:e.DB.prepare("INSERT OR IGNORE INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated,made_for_kids) SELECT ?,?,?,?,?,'private',?,'draft',?,0 WHERE "+mediaGuard(w)+" AND NOT EXISTS(SELECT 1 FROM posts WHERE media_id=? AND platform=?) AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)"+approvalGuard+((approval||job)?" AND EXISTS(SELECT 1 FROM settings WHERE key=?)":"")).bind(postId,m.id,action.platform,m.name.replace(/\.[^.]+$/,'').slice(0,100)||'Untitled clip',action.caption,time,time,...mediaArgs(m,w),m.id,action.platform,key,row.value,...approvalArgs,...((approval||job)?[history+runId]:[]))});
+  stmts.push({item,index:results.length-1,stmt:e.DB.prepare("INSERT OR IGNORE INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated,made_for_kids) SELECT ?,?,?,?,?,'private',?,'draft',?,0 WHERE "+mediaGuard(w,e,x.now(),ownPostIds)+" AND NOT EXISTS(SELECT 1 FROM posts WHERE media_id=? AND platform=?) AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)"+approvalGuard+((approval||job)?" AND EXISTS(SELECT 1 FROM settings WHERE key=?)":"")).bind(postId,m.id,action.platform,m.name.replace(/\.[^.]+$/,'').slice(0,100)||'Untitled clip',action.caption,time,time,...mediaArgs(m,w),m.id,action.platform,key,row.value,...approvalArgs,...((approval||job)?[history+runId]:[]))});
+  ownPostIds.push(postId);
   }
  }
- if(dry)return {dryRun:true,results,created:0};
+ if(dry)return {dryRun:true,results,created:0,definition:{trigger:w.trigger,nodes:w.nodes,...(w.graph?{graph:w.graph}:{})}};
  // Record the definition and each actual insert outcome atomically.
  const run={id:runId,workflowId:id,name:w.name,revision:w.revision,at:time,automatic,evidence:'atomic',definition:{trigger:w.trigger,nodes:w.nodes,...(w.graph?{graph:w.graph}:{}),...(w.requireApproval?{requireApproval:true}:{}),...(w.durableCron?{durableCron:true}:{})},...(approval?{approvalId:approval.id}:{}),...(job?{jobId:job.id}:{}),created:0,results};
- const statements=[e.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)"+approvalGuard+((approval||job)?" AND "+mediaGuard(w):"")).bind(history+runId,JSON.stringify(run),key,row.value,...approvalArgs,...((approval||job)?mediaArgs(rows[0],w):[]))];
+ const statements=[e.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)"+approvalGuard+((approval||job)?" AND "+mediaGuard(w,e,x.now()):"")).bind(history+runId,JSON.stringify(run),key,row.value,...approvalArgs,...((approval||job)?mediaArgs(rows[0],w):[]))];
  for(const v of stmts){
   statements.push(v.stmt,e.DB.prepare("UPDATE settings SET value=json_set(value,?,CASE WHEN changes()=1 THEN 'created' ELSE 'skipped' END,'$.created',json_extract(value,'$.created')+CASE WHEN changes()=1 THEN 1 ELSE 0 END) WHERE key=?").bind('$.results['+v.index+'].status',history+runId));
  }
@@ -306,17 +340,17 @@ async function enqueueCron(e,x,row){
  if(!e.MEDIA||!await jobsReady(e,x)||!await x.one(e,"SELECT key FROM settings WHERE key='paused' AND value='0'"))return;
  const w=parse(row.value),id=row.key.slice(prefix.length),cursorKey='studio:workflow-cursor:'+id;
  const cur=(await x.one(e,'SELECT value FROM settings WHERE key=?',cursorKey))?.value||'';
- const rows=await x.all(e,mediaSelect+" AND m.id>? ORDER BY m.id LIMIT 10",cur);
+ const rows=await x.all(e,mediaSelect(w,e,x.now())+" AND m.id>? ORDER BY m.id LIMIT 10",cur);
  let next=rows.length===10?rows.at(-1).id:'';
  for(const m of rows){
   let meta={};try{meta=parse(m.metadata)||{}}catch{}
   const trace=traverse(w,m,meta);
   let needed=false;
-  for(const {action} of trace.actions){if(!await x.one(e,'SELECT id FROM posts WHERE media_id=? AND platform=? LIMIT 1',m.id,action.platform)){needed=true;break}}
+  for(const {action} of trace.actions){if(!await x.one(e,postHistoryQuery,m.id,action.platform)){needed=true;break}}
   if(!needed)continue;
   const snapshot=mediaSnapshot(m,w),bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([id,row.value,snapshot]))),jobId='cron-'+Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
   if(await x.one(e,'SELECT id FROM workflow_jobs WHERE id=?',jobId))continue;
-  const t=x.now(),out=await x.run(e,"INSERT OR IGNORE INTO workflow_jobs(id,workflow_id,revision,media_id,workflow_json,media_json,state,created,updated,next_try) SELECT ?,?,?,?,?,?,'queued',?,?,? WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?) AND "+mediaGuard(w)+" AND EXISTS(SELECT 1 FROM settings WHERE key='paused' AND value='0') AND "+await capacityGuard(e,x,'jobs')+" AND (SELECT COUNT(*) FROM workflow_jobs WHERE state IN ('queued','running'))<30",jobId,id,w.revision,m.id,row.value,snapshot,t,t,t,row.key,row.value,...mediaArgs(m,w));
+  const t=x.now(),out=await x.run(e,"INSERT OR IGNORE INTO workflow_jobs(id,workflow_id,revision,media_id,workflow_json,media_json,state,created,updated,next_try) SELECT ?,?,?,?,?,?,'queued',?,?,? WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?) AND "+mediaGuard(w,e,x.now())+" AND EXISTS(SELECT 1 FROM settings WHERE key='paused' AND value='0') AND "+await capacityGuard(e,x,'jobs')+" AND (SELECT COUNT(*) FROM workflow_jobs WHERE state IN ('queued','running'))<30",jobId,id,w.revision,m.id,row.value,snapshot,t,t,t,row.key,row.value,...mediaArgs(m,w));
   if(!out.meta?.changes&&!await x.one(e,'SELECT id FROM workflow_jobs WHERE id=?',jobId))return; // capacity/stale: retain cursor
   next=m.id;break;
  }

@@ -1060,3 +1060,83 @@ test('workflow technical conditions: validated filename, duration, orientation, 
  assert.equal(db.prepare("SELECT error FROM workflow_jobs WHERE id='tech-job'").get().error,'snapshot_changed');
  assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,1);
 });
+
+
+test('workflow account and existing-post conditions use local evidence, protect snapshots and preserve multi-action paths',async()=>{
+ const {e,db}=setup(),now=Math.floor(Date.now()/1000),path='/api/studio/workflows';
+ e.PF_FETCH=()=>{throw Error('Unexpected provider call')};
+ for(const id of ['ctx-a','ctx-b','ctx-c','ctx-d','ctx-e','ctx-f','ctx-g'])db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES(?,?,?,?,?,?)").run(id,id+'.mp4',100,'approved',now,'browser');
+ const setting=(key,value)=>db.prepare("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(key,value);
+ const oauth=key=>db.prepare("INSERT INTO oauth(key,value) VALUES(?,?)").run(key,'fixture-secret-not-readable');
+ setting('studio:youtube-binding',JSON.stringify({id:'UC_default',verifiedAt:now}));
+ oauth('youtube');
+ setting('studio:account:UC_other',JSON.stringify({id:'UC_other',verifiedAt:now}));
+ oauth('youtube:UC_other');
+ const post=(suffix,data)=>call(e,path+suffix,{method:'POST',data});
+ const save=(id,workflow)=>post('',{action:'save',id,revision:0,confirm:true,workflow});
+ const run=(id,mediaId,dryRun=true)=>post('/run',{id,mediaId,dryRun,confirm:true});
+ const draft=(id,platform)=>({id,kind:'draft',platform,caption:'Private'});
+ const account={id:'account',kind:'account',value:'youtube:legacy'},history={id:'history',kind:'existing_post',value:'youtube'};
+ const base={name:'Context',enabled:true,trigger:'manual'};
+ const w={...base,nodes:[account,history,draft('yes','instagram'),draft('no','facebook')],graph:{entry:'account',edges:[{from:'account',port:'true',to:'history'},{from:'history',port:'true',to:'yes'},{from:'history',port:'false',to:'no'}]}};
+ for(const node of [{...account,value:"youtube:bad'key"},{...account,value:'instagram:abc'},{...history,value:'unknown'}])assert.equal((await post('/validate',{workflow:{...base,nodes:[node,draft('out','youtube')]}})).status,400);
+ assert.equal((await save('ctx',w)).status,200);
+ const result=async(id,mediaId)=>{const r=await run(id,mediaId);assert.equal(r.status,200);return (await r.json()).results[0]};
+ assert.equal((await result('ctx','ctx-a')).platform,'facebook');
+ db.prepare("INSERT INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated) VALUES(?,?,?,?,?,?,?,?,?)").run('cancelled-old','ctx-a','youtube','Old','','private',now,'cancelled',now);
+ assert.equal((await result('ctx','ctx-a')).platform,'instagram');
+ setting('studio:account-pause:legacy','1');
+ assert.equal((await result('ctx','ctx-a')).status,'filtered');
+ assert.equal((await save('other',{...base,nodes:[{...account,value:'youtube:UC_other'},draft('out','instagram')]})).status,200);
+ assert.equal((await result('other','ctx-a')).status,'would_create');
+ db.prepare("DELETE FROM settings WHERE key='studio:account-pause:legacy'").run();
+ // All account adapters reuse local registered identity and provider configuration; no token decrypt/fetch.
+ e.META_APP_ID='fixture';e.META_APP_SECRET='fixture';e.META_LOGIN_CONFIG_ID='fixture';e.META_GRAPH_VERSION='v99.0';
+ e.TIKTOK_CLIENT_KEY='fixture';e.TIKTOK_CLIENT_SECRET='fixture';e.TIKTOK_VERIFIED_MEDIA_ORIGIN=e.APP_ORIGIN;
+ for(const platform of ['instagram','facebook']){
+  setting('studio:meta-account:'+platform+':123',JSON.stringify({id:'123',platform,verifiedAt:now}));oauth('meta:'+platform+':123');
+  assert.equal((await save('ctx-'+platform,{...base,nodes:[{...account,value:platform+':123'},draft('out','youtube')]})).status,200);
+  assert.equal((await result('ctx-'+platform,'ctx-b')).status,'would_create');
+ }
+ setting('studio:tt-account:TT_A',JSON.stringify({id:'TT_A',expiresAt:now+3600,refreshExpiresAt:0}));oauth('tiktok:TT_A');
+ assert.equal((await save('ctx-tt',{...base,nodes:[{...account,value:'tiktok:TT_A'},draft('out','youtube')]})).status,200);
+ assert.equal((await result('ctx-tt','ctx-b')).status,'would_create');
+ setting('studio:tt-account:TT_A',JSON.stringify({id:'TT_A',expiresAt:now-10,refreshExpiresAt:now-10}));
+ assert.equal((await result('ctx-tt','ctx-b')).status,'filtered');
+ setting('studio:tt-account:TT_A',JSON.stringify({id:'TT_A',expiresAt:'invalid',refreshExpiresAt:'invalid'}));
+ assert.equal((await result('ctx-tt','ctx-b')).status,'filtered');
+ setting('studio:tt-account:TT_A',JSON.stringify({id:'TT_A',expiresAt:now-10,refreshExpiresAt:now+3600}));
+ assert.equal((await result('ctx-tt','ctx-b')).status,'would_create');
+ e.TIKTOK_VERIFIED_MEDIA_ORIGIN='https://wrong.invalid';
+ assert.equal((await result('ctx-tt','ctx-b')).status,'filtered');
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,1);
+ db.exec(readFileSync(new URL('../migrations/0003_workflow_approvals.sql',import.meta.url),'utf8'));
+ db.exec(readFileSync(new URL('../migrations/0004_workflow_jobs.sql',import.meta.url),'utf8'));
+ assert.equal((await save('ctx-approval',{...w,requireApproval:true})).status,200);
+ const a=await run('ctx-approval','ctx-b',false);assert.equal(a.status,200);const approval=(await a.json()).approval;
+ const snap=db.prepare('SELECT media_json FROM workflow_approvals WHERE id=?').get(approval.id).media_json;
+ assert.ok(!snap.includes('fixture-secret'));assert.deepEqual(JSON.parse(JSON.parse(snap)[5]),{account:1,history:0});
+ db.prepare("DELETE FROM oauth WHERE key='youtube'").run();
+ assert.equal((await post('/approvals',{id:approval.id,action:'approve',confirm:true})).status,409);
+ oauth('youtube');
+ assert.equal((await post('/approvals',{id:approval.id,action:'approve',confirm:true})).status,200);
+ assert.equal((await save('ctx-post-approval',{...w,requireApproval:true})).status,200);
+ const pending=(await(await run('ctx-post-approval','ctx-c',false)).json()).approval;
+ db.prepare("INSERT INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated) VALUES(?,?,?,?,?,?,?,?,?)").run('new-history','ctx-c','youtube','Old','','private',now,'cancelled',now);
+ assert.equal((await post('/approvals',{id:pending.id,action:'approve',confirm:true})).status,409);
+ const queued=await post('/jobs',{action:'enqueue',id:'ctx-job',workflowId:'ctx',revision:1,mediaId:'ctx-d',confirm:true});assert.equal(queued.status,200);
+ setting('studio:account-pause:legacy','1');
+ setting('paused','0');
+ const x={now:()=>now+10,id:()=>crypto.randomUUID(),one:(e,q,...a)=>e.DB.prepare(q).bind(...a).first(),all:async(e,q,...a)=>(await e.DB.prepare(q).bind(...a).all()).results,run:(e,q,...a)=>e.DB.prepare(q).bind(...a).run(),error:(message,status=400)=>Object.assign(Error(message),{status})};
+ await workflowJobTick(e,x);
+ assert.equal(db.prepare("SELECT error FROM workflow_jobs WHERE id='ctx-job'").get().error,'snapshot_changed');
+ db.prepare("DELETE FROM settings WHERE key='studio:account-pause:legacy'").run();
+ // Pre-run post history must not be changed by draft nodes earlier in the same transaction.
+ const multi={...base,nodes:[history,draft('first','youtube'),draft('second','instagram')],graph:{entry:'history',edges:[{from:'history',port:'false',to:'first'},{from:'first',port:'next',to:'second'}]}};
+ assert.equal((await save('ctx-multi',multi)).status,200);
+ const live=await run('ctx-multi','ctx-e',false);assert.equal(live.status,200);assert.equal((await live.json()).created,2);
+ assert.deepEqual(db.prepare("SELECT platform,state,privacy FROM posts WHERE media_id='ctx-e' ORDER BY platform").all().map(r=>[r.platform,r.state,r.privacy]),[['instagram','draft','private'],['youtube','draft','private']]);
+ // Old technical-only and draft-only snapshot lengths remain unchanged (covered by earlier tests).
+ assert.equal((await run('ctx-multi','ctx-e',false)).status,200);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM posts WHERE media_id='ctx-e'").get().n,2);
+});

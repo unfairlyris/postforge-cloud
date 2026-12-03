@@ -167,3 +167,5 @@ export async function metaJob(e,x,p){
  }
  return review('Meta job phase invalid.');
 }
+
+export {configured as metaConfigured};
