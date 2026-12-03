@@ -3,7 +3,7 @@ const JOB_STATES=['scheduled','uploading','processing','review','manual'];
 const parse=s=>{try{return JSON.parse(s)}catch{return null}};
 const idOK=s=>typeof s==='string'&&/^[a-zA-Z0-9:_-]{1,150}$/.test(s);
 const readKey='studio:notification-read';
-const select="p.id,p.media_id,p.platform,p.title,p.caption,p.privacy,p.state,p.due,p.updated,p.error,p.attempts,p.next_try,p.offset,p.remote_id,p.lease,p.made_for_kids,m.name AS media_name,m.size AS media_size,(SELECT value FROM settings WHERE key='studio:remote:'||p.id) AS remoteEvidence";
+const select="p.id,p.media_id,p.platform,p.title,p.caption,p.privacy,p.state,p.due,p.updated,p.error,p.attempts,p.next_try,p.offset,p.remote_id,p.lease,p.made_for_kids,m.name AS media_name,m.size AS media_size,(SELECT value FROM settings WHERE key='studio:remote:'||p.id) AS remoteEvidence,(SELECT value FROM settings WHERE key='studio:post-account:'||p.id) AS accountId";
 export function buildNotifications({events,failures,workers,storage,connected,now,reads}){
  const out=[],push=(id,severity,title,detail,at,target,postId)=>out.push({id,severity,title,detail,at,target,postId,read:reads.has(id)});
  for(const p of failures)push('post:'+p.id+':'+p.updated,'error','Publikasi perlu perhatian',p.title+(p.error?' · '+p.error:''),p.updated,'jobs',p.id);
@@ -27,7 +27,7 @@ export async function commandCenter(e,x){
  x.all(e,"SELECT id,at,action,ref FROM audit ORDER BY id DESC LIMIT 40"),
  x.all(e,"SELECT key,value FROM settings WHERE key LIKE 'studio:worker:%' ORDER BY key LIMIT 30"),
  x.all(e,"SELECT key,value FROM settings WHERE key IN ('paused','studio:prefs','studio:notification-read')"),
- x.one(e,"SELECT key FROM oauth WHERE key='youtube'"),
+ x.one(e,"SELECT key FROM oauth WHERE key='youtube' OR key LIKE 'youtube:%' LIMIT 1"),
  x.one(e,"SELECT COALESCE(SUM(size),0) AS total FROM media WHERE state!='deleted'")
  ]);
  const prefs=parse(settings.find(r=>r.key==='studio:prefs')?.value)||{};

@@ -115,3 +115,31 @@ test('expired resumable session stops rather than starting duplicate upload',asy
  const {e,db}=setup();const r=await call(e,'/api/oauth/start',{method:'POST',data:{}});const state=new URL((await r.json()).url).searchParams.get('state');assert.equal((await call(e,'/api/oauth/callback?code=mock&state='+state)).status,303);const m=await(await upload(e)).json();await call(e,'/api/review',{method:'POST',data:{id:m.id,state:'approved'}});await call(e,'/api/schedule',{method:'POST',data:schedule(m.id,['youtube'])});await call(e,'/api/scheduler',{method:'POST',data:{paused:false}});
  const previous=uploads;try{expiredUpload=true;await tick(e);const p=db.prepare('SELECT * FROM posts').get();assert.equal(p.state,'review');assert.match(p.error,/Sesi upload kedaluwarsa/);assert.equal(uploads,previous);assert.equal((await call(e,'/api/post/action',{method:'POST',data:{id:p.id,action:'retry',confirm:true}})).status,409);assert.equal((await call(e,'/api/post/action',{method:'POST',data:{id:p.id,action:'abandon',confirm:true}})).status,200);assert.equal(db.prepare('SELECT state FROM posts').get().state,'cancelled')}finally{expiredUpload=false}
 });
+
+test('multiple YouTube accounts keep encrypted tokens and immutable post targets',async()=>{
+ const {e,db}=setup();async function connect(mode='legacy',accountId='legacy'){const r=await call(e,'/api/oauth/start',{method:'POST',data:{mode,accountId}});assert.equal(r.status,200);const state=new URL((await r.json()).url).searchParams.get('state');return call(e,'/api/oauth/callback?code=mock&state='+state)}
+ const previous=uploads;try{
+ ytChannel=remoteChannel='UC_mock_channel';ytPrivacy='private';ytMode='processed';
+ assert.equal((await connect()).status,303);const old=db.prepare("SELECT value FROM oauth WHERE key='youtube'").get().value;
+ ytChannel='UC_second';assert.equal((await connect('add')).status,303);
+ assert.equal(db.prepare("SELECT value FROM oauth WHERE key='youtube'").get().value,old);
+ const second=db.prepare("SELECT value FROM oauth WHERE key='youtube:UC_second'").get().value;assert.ok(!second.includes('refresh'));
+ assert.equal((await connect('add')).status,409);
+ ytChannel='UC_wrong';assert.equal((await connect('reconnect','UC_second')).status,409);assert.equal(db.prepare("SELECT value FROM oauth WHERE key='youtube:UC_second'").get().value,second);
+ let data=await(await call(e,'/api/studio')).json();assert.equal(data.accounts.length,2);assert.ok(data.accounts.some(a=>a.accountId==='UC_second'&&a.connected));assert.ok(!JSON.stringify(data.accounts).includes(second));
+ const m=await(await upload(e)).json();await call(e,'/api/review',{method:'POST',data:{id:m.id,state:'approved'}});
+ const base={...schedule(m.id,['youtube']),accountId:'UC_second',action:'save',mode:'draft'};
+ assert.equal((await call(e,'/api/draft',{method:'POST',data:base})).status,200);
+ const p=db.prepare('SELECT * FROM posts').get();assert.equal(db.prepare("SELECT value FROM settings WHERE key=?").get('studio:post-account:'+p.id).value,'UC_second');
+ assert.equal((await call(e,'/api/draft',{method:'POST',data:{...base,id:p.id,accountId:'legacy'}})).status,409);
+ assert.equal((await call(e,'/api/draft',{method:'POST',data:{...base,id:p.id,mode:'now'}})).status,200);
+ assert.equal((await call(e,'/api/oauth/disconnect',{method:'POST',data:{accountId:'UC_second'}})).status,409);
+ assert.equal((await call(e,'/api/oauth/disconnect',{method:'POST',data:{accountId:'legacy'}})).status,200);
+ await call(e,'/api/scheduler',{method:'POST',data:{paused:false}});
+ ytChannel='UC_wrong';await tick(e);assert.equal(uploads,previous);
+ db.exec('UPDATE posts SET next_try=0');ytChannel=remoteChannel='UC_second';await tick(e);assert.equal(uploads,previous+1);
+ db.exec('UPDATE posts SET next_try=0');await tick(e);assert.equal(db.prepare('SELECT state FROM posts').get().state,'published');
+ assert.equal((await call(e,'/api/oauth/disconnect',{method:'POST',data:{accountId:'UC_second'}})).status,200);
+ data=await(await call(e,'/api/studio')).json();assert.equal(data.accounts.find(a=>a.accountId==='UC_second').connected,false);
+ }finally{ytChannel=remoteChannel='UC_mock_channel';ytPrivacy='private';ytMode='processed'}
+});

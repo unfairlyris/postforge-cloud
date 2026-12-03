@@ -15,11 +15,11 @@ export function ruleMatches(rule,m,meta){return m.state==='approved'&&(!rule.tag
 export async function studio(req,e,x){
  const u=new URL(req.url),p=u.pathname,method=req.method;
  if(p==='/api/studio'&&method==='GET'){
-  const [ideas,templates,metadata,rules,workers,keys,prefs,yt,counts,mediaCounts,account]=await Promise.all([...['idea','template','metadata','rule','worker','key'].map(k=>list(e,x,k)),get(e,x,prefix+'prefs'),get(e,x,prefix+'youtube'),x.all(e,"SELECT platform,state,COUNT(*) AS total FROM posts GROUP BY platform,state"),x.all(e,"SELECT state,COUNT(*) AS total FROM media GROUP BY state"),x.channelBinding(e)]);
-  return {ideas,templates,metadata,rules,workers,keys:keys.map(({id,label,created})=>({id,label,created})),prefs:prefs||{cleanup:false,timezone:'Asia/Jakarta',dailyTarget:3},youtube:yt,account,counts,mediaCounts,storage:!!e.MEDIA,aiConfigured:!!(e.OPENAI_API_KEY&&e.OPENAI_MODEL),analyticsConfigured:e.ENABLE_YOUTUBE_ANALYTICS==='1',version:'0.4.1'};
+  const [ideas,templates,metadata,rules,workers,keys,prefs,yt,counts,mediaCounts,account,accounts]=await Promise.all([...['idea','template','metadata','rule','worker','key'].map(k=>list(e,x,k)),get(e,x,prefix+'prefs'),get(e,x,prefix+'youtube'),x.all(e,"SELECT platform,state,COUNT(*) AS total FROM posts GROUP BY platform,state"),x.all(e,"SELECT state,COUNT(*) AS total FROM media GROUP BY state"),x.channelBinding(e),x.accountList(e)]);
+  return {ideas,templates,metadata,rules,workers,keys:keys.map(({id,label,created})=>({id,label,created})),prefs:prefs||{cleanup:false,timezone:'Asia/Jakarta',dailyTarget:3},youtube:yt,account,accounts,counts,mediaCounts,storage:!!e.MEDIA,aiConfigured:!!(e.OPENAI_API_KEY&&e.OPENAI_MODEL),analyticsConfigured:e.ENABLE_YOUTUBE_ANALYTICS==='1',version:'0.4.2'};
  }
  if(['/api/studio/center','/api/studio/notifications','/api/studio/jobs'].includes(p))return centerRoute(req,e,x,u);
- if(p==='/api/studio/account/verify'&&method==='POST'){const {account}=await x.verifiedAccess(e,true);return account;}
+ if(p==='/api/studio/account/verify'&&method==='POST'){const d=await x.body(req);const {account}=await x.accountAccess(e,d.accountId||'legacy',true);return account;}
  if(p==='/api/studio/ai'&&method==='POST'){
   const d=await x.body(req);if(d.confirm!==true)throw x.error('Konfirmasi pengiriman data ke AI wajib.');
   if(!e.OPENAI_API_KEY||!e.OPENAI_MODEL)throw x.error('AI belum dikonfigurasi pada runtime Worker.',503);
@@ -51,7 +51,7 @@ export async function studio(req,e,x){
  if(p==='/api/studio/youtube'&&method==='POST'){
   const token=await x.accessToken(e);const api=async(path)=>{const r=await fetch('https://www.googleapis.com/youtube/v3/'+path,{headers:{Authorization:'Bearer '+token},redirect:'error'});if(!r.ok)throw x.error('YouTube API menolak permintaan ('+r.status+'). Periksa koneksi dan izin.',502);return r.json()};
   const c=await api('channels?part=snippet,statistics&mine=true');const channel=c.items?.[0];if(!channel)throw x.error('Channel YouTube tidak ditemukan.',404);
-  const ids=await x.all(e,"SELECT DISTINCT remote_id FROM posts WHERE platform='youtube' AND remote_id IS NOT NULL ORDER BY updated DESC LIMIT 50");
+  const ids=await x.all(e,"SELECT DISTINCT remote_id FROM posts WHERE platform='youtube' AND remote_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM settings WHERE key='studio:post-account:'||posts.id) ORDER BY updated DESC LIMIT 50");
   const videos=ids.length?(await api('videos?part=snippet,statistics,status&id='+encodeURIComponent(ids.map(v=>v.remote_id).join(',')))).items||[]:[];
   const snapshot={at:x.now(),channel:{id:channel.id,title:channel.snippet?.title,subscribers:metric(channel.statistics?.subscriberCount),views:metric(channel.statistics?.viewCount)},videos:videos.map(v=>({id:v.id,title:v.snippet?.title,privacy:v.status?.privacyStatus,views:metric(v.statistics?.viewCount),likes:metric(v.statistics?.likeCount),comments:metric(v.statistics?.commentCount)}))};
   await put(e,x,prefix+'youtube',snapshot);return snapshot;
