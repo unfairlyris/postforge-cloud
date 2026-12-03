@@ -199,6 +199,7 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  await page.locator('.recurring-card').waitFor();assert.equal(recurring.slots[0].minute,630);
  const slotDrag=await page.evaluateHandle(()=>new DataTransfer());
  await page.locator('.recurring-card').dispatchEvent('dragstart',{dataTransfer:slotDrag});
+ page.once('dialog',async dialog=>{assert.match(dialog.message(),/Pindahkan slot/);await dialog.accept()});
  await page.locator('[data-recurring-day="2"]').dispatchEvent('drop',{dataTransfer:slotDrag});
  await page.waitForFunction(()=>document.querySelector('[data-recurring-day="2"] .recurring-card'));
  assert.equal(recurring.slots[0].weekday,2);
