@@ -1,3 +1,4 @@
+import {recurringRoute} from './recurring.js';
 import {plannerRoute} from './planner.js';
 import {presetRoute} from './presets.js';
 import {cloudDraftRoute} from './cloud-drafts.js';
@@ -24,8 +25,9 @@ export async function studio(req,e,x){
  const u=new URL(req.url),p=u.pathname,method=req.method;
  if(p==='/api/studio'&&method==='GET'){
   const [ideas,templates,metadata,rules,workers,keys,prefs,yt,counts,mediaCounts,account,accounts,meta,tiktok]=await Promise.all([...['idea','template','metadata','rule','worker','key'].map(k=>list(e,x,k)),get(e,x,prefix+'prefs'),get(e,x,prefix+'youtube'),x.all(e,"SELECT platform,state,COUNT(*) AS total FROM posts GROUP BY platform,state"),x.all(e,"SELECT state,COUNT(*) AS total FROM media GROUP BY state"),x.channelBinding(e),x.accountList(e),metaSnapshot(e,x),tiktokSnapshot(e,x)]);
-  return {ideas,templates,metadata,rules,workers,keys:keys.map(({id,label,created})=>({id,label,created})),prefs:prefs||{cleanup:false,timezone:'Asia/Jakarta',dailyTarget:3},youtube:yt,account,accounts,meta,tiktok,counts,mediaCounts,storage:!!e.MEDIA,aiConfigured:!!(e.OPENAI_API_KEY&&e.OPENAI_MODEL),analyticsConfigured:e.ENABLE_YOUTUBE_ANALYTICS==='1',version:'0.6.1'};
+  return {ideas,templates,metadata,rules,workers,keys:keys.map(({id,label,created})=>({id,label,created})),prefs:prefs||{cleanup:false,timezone:'Asia/Jakarta',dailyTarget:3},youtube:yt,account,accounts,meta,tiktok,counts,mediaCounts,storage:!!e.MEDIA,aiConfigured:!!(e.OPENAI_API_KEY&&e.OPENAI_MODEL),analyticsConfigured:e.ENABLE_YOUTUBE_ANALYTICS==='1',version:'0.6.2'};
  }
+ if(p==='/api/studio/recurring'||p==='/api/studio/recurring/next')return recurringRoute(req,e,x,u);
  if(p==='/api/studio/planner'||p==='/api/studio/planner/backlog')return plannerRoute(req,e,x,u);
  if(p==='/api/studio/presets')return presetRoute(req,e,x,u);
  if(p==='/api/studio/cloud-drafts'||p.startsWith('/api/studio/cloud-drafts/'))return cloudDraftRoute(req,e,x,u);

@@ -495,3 +495,31 @@ test('planner backlog and guarded bulk scheduling: explicit rights, audience, st
  assert.equal((await get()).total,25);
  assert.equal((await(await bulk(d)).json()).results[0].ok,false);
 });
+
+test('recurring WIB templates: revision guard, exceptions, occupied slot and daily target',async()=>{
+ const {e,db}=setup(),now=Math.floor(Date.now()/1000),path='/api/studio/recurring';
+ const start=Math.floor((now+25200)/86400)*86400-25200,day=86400;
+ const weekday=i=>new Date((start+i*day+25200)*1000).getUTCDay(),date=i=>new Date((start+i*day+25200)*1000).toISOString().slice(0,10);
+ const slots=Array.from({length:7},(_,i)=>({id:'slot'+i,platform:'instagram',accountId:'manual',weekday:i,minute:540,enabled:true}));
+ slots.push({id:'yt1',platform:'youtube',accountId:'UC_test',weekday:weekday(1),minute:600,enabled:true});
+ const save=d=>call(e,path,{method:'POST',data:d});
+ const get=async suffix=>await(await call(e,path+(suffix||''))).json();
+ assert.equal((await call(e,path,{auth:null})).status,401);
+ assert.equal((await save({revision:0,slots:[...slots,{...slots[0],id:'duplicate'}],exceptions:[]})).status,400);
+ assert.equal((await save({revision:0,slots,exceptions:['2026-02-30']})).status,400);
+ const res=await save({revision:0,slots,exceptions:[date(0),date(1)]});assert.equal(res.status,200);assert.equal((await res.json()).revision,1);
+ assert.equal((await save({revision:0,slots,exceptions:[]})).status,409);
+ assert.equal((await get()).timezone,'Asia/Jakarta');
+ for(let i=0;i<3;i++)db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES(?,?,?,?,?,?)").run('rec-m'+i,'clip.mp4',100,'approved',now,'worker');
+ const insert=db.prepare("INSERT INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated) VALUES(?,?,?,?,?,?,?,?,?)");
+ insert.run('rec-occupied','rec-m0','instagram','Occupied','','private',start+2*day+540*60,'manual',now);
+ insert.run('rec-target','rec-m1','facebook','Target','','private',start+3*day+600*60,'manual',now);
+ insert.run('rec-ignore','rec-m2','instagram','Cancelled','','private',start+4*day+540*60,'cancelled',now);
+ db.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)").run('studio:prefs',JSON.stringify({dailyTarget:1,timezone:'Asia/Jakarta',cleanup:false}));
+ let v=await get('/next?platform=instagram');assert.equal(v.dailyTarget,1);assert.equal(v.slots[0].due,start+4*day+540*60);assert.equal(v.slots[0].date,date(4));
+ assert.equal((await get('/next?platform=youtube&accountId=legacy')).slots.length,0);
+ v=await get('/next?platform=youtube&accountId=UC_test');assert.ok(v.slots.length);assert.ok(v.slots.every(s=>s.accountId==='UC_test'));
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM posts").get().n,3);
+ assert.equal((await save({revision:1,slots:[],exceptions:[]})).status,200);
+ assert.equal((await get('/next?platform=instagram')).slots.length,0);
+});
