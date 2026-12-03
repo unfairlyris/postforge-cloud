@@ -109,3 +109,5 @@ Batch 04A: redesigned Content Studio composer with platform tabs, preview, count
 Batch 04B: paginated media library, virtual collections, grid/list and metadata inspector. See docs/STUDIO-API.md.
 
 Batch 04C: opt-in cloud autosave, workspace recovery and version history, separate from actual publishing jobs.
+
+Batch 04D: reusable publishing presets and hashtag sets, literal variables, preview, favorites, JSON import/export. Applying publishing presets never schedules or publishes.

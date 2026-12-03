@@ -43,3 +43,6 @@
 
 /* Cloud draft controls */
 .cloud-draft-panel{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 18px;background:var(--white);border:1px solid var(--line);border-radius:10px;margin-bottom:16px}.cloud-draft-panel small{display:block;margin-top:4px;overflow-wrap:anywhere}.cloud-draft-panel>div:first-child{min-width:0}.cloud-draft-panel .row{justify-content:flex-end}@media(max-width:800px){.cloud-draft-panel{flex-wrap:wrap}.cloud-draft-panel .row{justify-content:flex-start}}
+
+/* Publishing presets */
+.preset-card{margin-top:10px;overflow-wrap:anywhere}.preset-card h3{margin:0 0 6px}.preset-card small{display:block}.preset-card .row{margin-top:10px}#presetfilter{align-items:end;margin-bottom:12px}#presetfilter label{margin:0;min-width:0}#presetform details{margin:8px 0}#presetform summary{cursor:pointer;font-weight:600}#presetform .platform-grid{margin:12px 0}

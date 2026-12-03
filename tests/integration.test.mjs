@@ -347,3 +347,33 @@ test('cloud draft workspace: no publish, stale revision protection, five version
  assert.equal((await save(9)).status,409);assert.equal((await call(e,path+'/detail?id='+id)).status,404);
  assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,0);
 });
+
+test('publishing presets: validated metadata, favorite ordering, safe import and capacity',async()=>{
+ const {e,db}=setup(),path='/api/studio/presets';
+ const p={kind:'publishing',name:'Gaming',category:'Clips',favorite:false,platforms:['youtube','instagram'],privacy:'public',accountId:'legacy',title:'{{title}}',caption:'{{filename}} #gaming',overrides:{instagram:{caption:'{{tags}} #reels'}},rights:true,mode:'now',token:'do-not-retain'};
+ const tags={kind:'hashtags',name:'Shorts tags',category:'Clips',favorite:true,hashtags:'#shorts #gaming'};
+ const post=d=>call(e,path,{method:'POST',data:d});
+ assert.equal((await call(e,path,{auth:null})).status,401);
+ assert.equal((await call(e,path,{method:'POST',headers:{origin:'https://evil.example'},data:{action:'save',preset:p}})).status,403);
+ const saved=await post({action:'save',preset:p});assert.equal(saved.status,200);const {id}=await saved.json();
+ assert.equal((await post({action:'save',preset:{...p,platforms:['youtube','youtube']}})).status,400);
+ assert.equal((await post({action:'save',preset:{...p,title:'x'.repeat(101)}})).status,400);
+ assert.equal((await post({action:'save',preset:tags})).status,200);
+ const list=async()=>await(await call(e,path)).json();
+ let rows=(await list()).rows;assert.equal(rows.length,2);assert.equal(rows[0].name,'Shorts tags');
+ const record=rows.find(v=>v.id===id);assert.equal(record.rights,undefined);assert.equal(record.mode,undefined);assert.equal(record.token,undefined);assert.equal(record.overrides.instagram.caption,'{{tags}} #reels');
+ assert.equal((await post({action:'save',id,preset:{...p,favorite:true}})).status,200);
+ assert.equal((await post({action:'import',rows:[p,tags],confirm:false})).status,400);
+ assert.equal((await post({action:'import',rows:[p,{...tags,hashtags:''}],confirm:true})).status,400);assert.equal((await list()).rows.length,2);
+ const imported=await post({action:'import',rows:[p,tags],confirm:true});assert.equal(imported.status,200);assert.equal((await imported.json()).imported,2);
+ rows=(await list()).rows;assert.equal(rows.length,4);assert.equal(new Set(rows.map(v=>v.id)).size,4);
+ for(let i=0;i<95;i++)db.prepare("INSERT INTO settings(key,value) VALUES(?,?)").run('studio:preset:fill'+i,JSON.stringify(tags));
+ assert.equal((await post({action:'import',rows:[p,tags],confirm:true})).status,409);
+ assert.equal((await list()).rows.length,99);
+ assert.equal((await post({action:'import',rows:[p],confirm:true})).status,200);
+ assert.equal((await list()).rows.length,100);
+ assert.equal((await post({action:'save',preset:tags})).status,409);
+ assert.equal((await post({action:'delete',id,confirm:false})).status,400);
+ assert.equal((await post({action:'delete',id,confirm:true})).status,200);
+ assert.equal((await list()).rows.length,99);assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,0);
+});
