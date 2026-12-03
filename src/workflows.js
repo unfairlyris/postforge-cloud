@@ -65,9 +65,9 @@ function traverse(w,m,meta){
  if(current)throw Error('Invalid stored workflow cycle.');
  return {steps,action:null};
 }
-const mediaSelect="SELECT m.id,m.name,m.source,m.size,s.value AS metadata FROM media m LEFT JOIN settings s ON s.key='studio:metadata:'||m.id WHERE m.state='approved'";
+const mediaSelect="SELECT m.id,m.name,m.source,m.size,s.value AS metadata FROM media m LEFT JOIN settings s ON s.key='studio:metadata:'||m.id WHERE m.state='approved' AND NOT EXISTS(SELECT 1 FROM settings WHERE key IN ('studio:trash:'||m.id,'studio:deleting:'||m.id))";
 const mediaSnapshot=m=>JSON.stringify([m.id,m.name,m.source,m.size,m.metadata]);
-const mediaGuard="EXISTS(SELECT 1 FROM media WHERE id=? AND state='approved' AND name=? AND size=? AND source=? AND (SELECT value FROM settings WHERE key='studio:metadata:'||media.id) IS ?)";
+const mediaGuard="EXISTS(SELECT 1 FROM media WHERE id=? AND state='approved' AND name=? AND size=? AND source=? AND NOT EXISTS(SELECT 1 FROM settings WHERE key IN ('studio:trash:'||media.id,'studio:deleting:'||media.id)) AND (SELECT value FROM settings WHERE key='studio:metadata:'||media.id) IS ?)";
 const mediaArgs=m=>[m.id,m.name,m.size,m.source,m.metadata];
 const approvalReady=async(e,x)=>!!await x.one(e,"SELECT name FROM sqlite_master WHERE type='table' AND name='workflow_approvals'");
 const publicApproval=r=>({id:r.id,workflowId:r.workflow_id,revision:r.revision,mediaId:r.media_id,state:r.state,created:r.created,resolved:r.resolved,runId:r.run_id,preview:parse(r.preview_json),result:r.result_json?parse(r.result_json):null});

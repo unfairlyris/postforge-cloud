@@ -24,6 +24,7 @@ export function providerActivationGuard(){
  const start="(CAST((posts.due+25200)/86400 AS INTEGER)*86400-25200)",common="p.id!=posts.id AND p.state NOT IN ('draft','cancelled')",target="p.platform=posts.platform";
  return "(COALESCE("+policyValue('enabled')+",0)=0 OR ((SELECT COUNT(*) FROM posts p WHERE "+common+" AND p.due>="+start+" AND p.due<"+start+"+86400)<"+policyValue('dailyCap')+" AND (SELECT COUNT(*) FROM posts p WHERE "+common+" AND "+target+" AND p.due>="+start+" AND p.due<"+start+"+86400)<"+policyValue('accountCap')+" AND NOT EXISTS(SELECT 1 FROM posts p WHERE "+common+" AND "+target+" AND ABS(p.due-posts.due)<MAX(60,"+policyValue('gapMinutes')+"*60))))";
 }
+export const localCancelGuard="lease=0 AND session IS NULL AND remote_id IS NULL AND offset=0 AND NOT EXISTS(SELECT 1 FROM settings WHERE key IN ('studio:remote:'||posts.id,'studio:deleting:'||posts.media_id))";
 export const defaults={enabled:false,dailyCap:3,accountCap:3,gapMinutes:30};
 export async function schedulePolicy(req,e,x,u){
  const p=u.pathname;
@@ -37,8 +38,31 @@ export async function schedulePolicy(req,e,x,u){
  }
  if(p==='/api/studio/planner/import-preview'&&req.method==='POST'){
   const d=await x.body(req);if(!Array.isArray(d.rows)||!d.rows.length||d.rows.length>25||new Set(d.rows.map(v=>v?.id)).size!==d.rows.length||d.rows.some(v=>!v||typeof v.id!=='string'||!/^[A-Za-z0-9_-]{1,80}$/.test(v.id)||!Number.isSafeInteger(v.due)||v.due<=x.now()||v.due>x.now()+365*86400))throw x.error('CSV harus berisi 1–25 ID unik dan jadwal masa depan (maks. 1 tahun).');
-  const rows=await x.all(e,"SELECT id,title,platform,state,due,updated,privacy,lease,(SELECT value FROM settings WHERE key='studio:preupload:'||posts.id) AS preupload,(SELECT value FROM settings WHERE key='studio:meta-target:'||posts.id) AS metaTarget,(SELECT value FROM settings WHERE key='studio:tt-target:'||posts.id) AS ttTarget FROM posts WHERE id IN ("+d.rows.map(()=>'?').join(',')+")",...d.rows.map(v=>v.id));
-  return {rows:d.rows.map(v=>{const p=rows.find(p=>p.id===v.id);return {id:v.id,due:v.due,post:p||null,ok:!!p&&['draft','scheduled','manual'].includes(p.state)&&!p.lease&&!p.metaTarget&&!p.ttTarget&&p.preupload!=='1'}})};
+  const rows=await x.all(e,"SELECT id,title,platform,state,due,updated,privacy,lease,"+accountExpr('posts')+" AS accountId,(SELECT value FROM settings WHERE key='studio:preupload:'||posts.id) AS preupload,(SELECT value FROM settings WHERE key='studio:meta-target:'||posts.id) AS metaTarget,(SELECT value FROM settings WHERE key='studio:tt-target:'||posts.id) AS ttTarget,EXISTS(SELECT 1 FROM media WHERE media.id=posts.media_id AND media.state='approved' AND NOT EXISTS(SELECT 1 FROM settings WHERE key IN ('studio:trash:'||media.id,'studio:deleting:'||media.id))) AS mediaReady,EXISTS(SELECT 1 FROM oauth WHERE key=CASE WHEN "+accountExpr('posts')+"='legacy' THEN 'youtube' ELSE 'youtube:'||"+accountExpr('posts')+" END) AS accountReady FROM posts WHERE id IN ("+d.rows.map(()=>'?').join(',')+")",...d.rows.map(v=>v.id));
+  const policyRow=await x.one(e,'SELECT value FROM settings WHERE key=?',policyKey),policy=policyRow?JSON.parse(policyRow.value):defaults;
+  const sameTarget=(a,b)=>a.platform===b.platform&&(a.platform!=='youtube'||a.accountId===b.accountId),day=t=>Math.floor((t+25200)/86400),active=p=>p&&!['draft','cancelled'].includes(p.state);
+  const simulated=new Map(),out=[];
+  for(const v of d.rows){
+   const p=rows.find(p=>p.id===v.id),reasons=[];
+   if(!p||!['draft','scheduled','manual'].includes(p.state)||p.lease||p.metaTarget||p.ttTarget||p.preupload==='1')reasons.push('locked_or_missing');
+   else{
+    if(!p.mediaReady)reasons.push('media_not_approved');
+    if(p.platform==='youtube'&&!p.accountReady)reasons.push('account_disconnected');
+    if(!['youtube','instagram','facebook','tiktok'].includes(p.platform))reasons.push('unsupported_platform');
+    if(!reasons.length&&policy.enabled){
+     const start=day(v.due)*86400-25200,gap=Math.max(60,policy.gapMinutes*60);
+     const ids=[p.id,...simulated.keys()],where="p.state NOT IN ('draft','cancelled') AND p.id NOT IN ("+ids.map(()=>'?').join(',')+")",target="p.platform=? AND (?!='youtube' OR "+accountExpr('p')+"=?)";
+     const n=await x.one(e,"SELECT (SELECT COUNT(*) FROM posts p WHERE "+where+" AND p.due>=? AND p.due<?) AS daily,(SELECT COUNT(*) FROM posts p WHERE "+where+" AND "+target+" AND p.due>=? AND p.due<?) AS targetCount,(SELECT COUNT(*) FROM posts p WHERE "+where+" AND "+target+" AND ABS(p.due-?)<?) AS spacing",...ids,start,start+86400,...ids,p.platform,p.platform,p.accountId,start,start+86400,...ids,p.platform,p.platform,p.accountId,v.due,gap);
+     const prior=[...simulated.values()].filter(active);
+     if(Number(n.daily)+prior.filter(q=>day(q.due)===day(v.due)).length>=policy.dailyCap)reasons.push('daily_cap');
+     if(Number(n.targetCount)+prior.filter(q=>sameTarget(p,q)&&day(q.due)===day(v.due)).length>=policy.accountCap)reasons.push('target_cap');
+     if(Number(n.spacing)+prior.filter(q=>sameTarget(p,q)&&Math.abs(q.due-v.due)<gap).length>0)reasons.push('minimum_spacing');
+    }
+   }
+   if(!reasons.length)simulated.set(p.id,{...p,due:v.due,state:p.platform==='youtube'?'scheduled':'manual'});
+   out.push({id:v.id,due:v.due,post:p||null,ok:reasons.length===0,reasons});
+  }
+  return {rows:out,policyApplied:!!policy.enabled,advisory:true};
  }
  throw x.error('Not found.',404);
 }

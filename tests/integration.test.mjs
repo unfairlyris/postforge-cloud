@@ -564,7 +564,7 @@ test('opt-in schedule limits: atomic capacity, same-target spacing, CSV dates an
  insert.run('policy-a','policy-m1','instagram','A','','private',now,'draft',now);
  insert.run('policy-b','policy-m2','facebook','B','','private',now,'draft',now);
  insert.run('policy-c','policy-m3','tiktok','C','','private',now-600,'manual',now);
- const preview=await post('/api/studio/planner/import-preview',{rows:[{id:'policy-a',due:at+900},{id:'policy-b',due:at+3600}]});assert.equal(preview.status,200);const p=await preview.json();assert.ok(p.rows.every(r=>r.ok));
+ const preview=await post('/api/studio/planner/import-preview',{rows:[{id:'policy-a',due:at+900},{id:'policy-b',due:at+3600}]});assert.equal(preview.status,200);const p=await preview.json();assert.deepEqual(p.rows.map(r=>r.ok),[false,true]);assert.ok(p.rows[0].reasons.includes('minimum_spacing'));assert.equal(p.advisory,true);
  const bulk=await post('/api/studio/bulk',{action:'schedule',ids:['policy-a','policy-b'],dates:[at+900,at+3600],due:at+900,interval:0,expected:p.rows.map(r=>({id:r.id,state:r.post.state,due:r.post.due,updated:r.post.updated})),confirm:true,rights:true,madeForKids:false});assert.equal(bulk.status,200);assert.deepEqual((await bulk.json()).results.map(r=>r.ok),[false,true]);
  const d={action:'save',mode:'schedule',mediaId:'policy-m4',title:'New',caption:'',privacy:'private',platforms:['facebook'],due:at+7200,rights:true,madeForKids:false,accountId:'legacy'};
  assert.equal((await post('/api/draft',d)).status,409);
@@ -731,4 +731,27 @@ test('durable owner approval: migration gate, snapshot, dedup, reject, stale and
  assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,1);
  const list=await(await call(e,path+'/approvals')).json();assert.equal(list.total,3);assert.equal(list.pending,0);
  assert.equal(list.rows.find(r=>r.id===a.id).result.created,1);
+});
+
+test('local cancellation never hides remote evidence; preview simulates earlier accepted rows',async()=>{
+ const {e,db}=setup(),now=Math.floor(Date.now()/1000),at=Math.floor((now+25200)/86400)*86400-25200+2*86400+36000;
+ const post=(p,data)=>call(e,p,{method:'POST',data});
+ for(let i=0;i<5;i++){
+  db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES(?,?,?,?,?,?)").run('safe-m'+i,'clip.mp4',100,'approved',now,'worker');
+  db.prepare("INSERT INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated) VALUES(?,?,?,?,?,?,?,?,?)").run('safe-p'+i,'safe-m'+i,'instagram','Clip','','private',at,i<2?'scheduled':'draft',now);
+ }
+ db.prepare("UPDATE posts SET remote_id='remote' WHERE id='safe-p0'").run();
+ db.prepare("INSERT INTO settings(key,value) VALUES(?,?)").run('studio:remote:safe-p1','{}');
+ assert.equal((await post('/api/post/action',{id:'safe-p0',action:'cancel'})).status,409);
+ const cancel=await(await post('/api/studio/bulk',{action:'cancel',ids:['safe-p0','safe-p1','safe-p4'],confirm:true})).json();
+ assert.deepEqual(cancel.results.map(r=>r.ok),[false,false,true]);
+ db.prepare("UPDATE posts SET state='cancelled' WHERE id IN ('safe-p0','safe-p1')").run();
+ await post('/api/studio/schedule-policy',{enabled:true,dailyCap:10,accountCap:10,gapMinutes:30});
+ const preview=await(await post('/api/studio/planner/import-preview',{rows:[{id:'safe-p2',due:at},{id:'safe-p3',due:at+600}]})).json();
+ assert.deepEqual(preview.rows.map(r=>r.ok),[true,false]);assert.ok(preview.rows[1].reasons.includes('minimum_spacing'));
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM posts WHERE state='draft'").get().n,2);
+ db.prepare("INSERT INTO settings(key,value) VALUES(?,?)").run('studio:deleting:safe-m2','{}');
+ const blocked=await(await post('/api/studio/planner/import-preview',{rows:[{id:'safe-p2',due:at}]})).json();
+ assert.deepEqual(blocked.rows[0].reasons,['media_not_approved']);
+ assert.equal((await post('/api/studio/library/assign',{ids:['safe-m2'],collectionId:null})).status,200);
 });
