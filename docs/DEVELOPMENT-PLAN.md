@@ -193,3 +193,6 @@ Agent retry and diagnostics hardening: jitter and bounded Retry-After, redacted 
 
 
 0.7.33: fix captions mock endpoint distinction (list versus multipart insert), test distinct remote videos and print failed response in regression. Require actual video privacy match, surface replayed unconfirmed record accurately in UI. No feature flag changes.
+
+
+05R.7b (0.7.34): label the effective workspace zone, explicit confirmation before changing it, strict browser-local composer DST conversion for shared and per-platform schedules, planner-to-composer conversion rejects ambiguous browser local times. Browser regression covers DST and changing workspace zone. Existing UTC posts unchanged.

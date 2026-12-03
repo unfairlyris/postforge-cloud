@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {chromium} from 'playwright';
+import {zoneDays} from '../src/timezone.js';
 const pages=['dashboard','compose','calendar','content','analytics','automation','settings','queue','ideas','templates','workers','integrations','health','ai','backup','notifications','jobs'];
 test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mobile layout',async()=>{
  const browser=await chromium.launch({headless:true});
@@ -10,14 +11,15 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  page.on('pageerror',e=>errors.push(e.message));
  const now=Math.floor(Date.now()/1000),post={id:'p1',media_id:'m1',platform:'youtube',title:'Clip A',caption:'caption',state:'review',due:now,updated:now,error:'Mock failure',privacy:'private',attempts:2},media={id:'m1',name:'clip.mp4',state:'approved',created:now,size:100};
  const notification={id:'post:p1:'+now,severity:'error',title:'Publikasi perlu perhatian',detail:'Clip A',at:now,target:'jobs',postId:'p1'};
- let agentRows=[],flows=[];let read=false;const jobs=[];const submitted=[];const clouds=new Map();const transfers=new Map();const assignments=[];const sidecars=new Map();const presets=[{id:'preset1',kind:'publishing',name:'Gaming preset',category:'Gaming',favorite:false,platforms:['youtube','instagram'],privacy:'public',accountId:'legacy',title:'{{title}}',caption:'{{filename}} #gaming',overrides:{instagram:{caption:'IG {{title}}'}}},{id:'tags1',kind:'hashtags',name:'Gaming tags',category:'Gaming',favorite:true,hashtags:'#shorts #gaming'}];const freshMedia={id:'m2',name:'new-clip.mp4',state:'approved',created:now,size:100};const tt={id:'p3',media_id:'m1',platform:'tiktok',title:'TikTok Clip',caption:'caption',state:'manual',privacy:'private',due:now,updated:now};const ig={id:'p2',media_id:'m1',platform:'instagram',title:'Meta Clip',caption:'caption',state:'manual',privacy:'public',due:now,updated:now};
+ let workspacePrefs={timezone:'Asia/Jakarta',dailyTarget:3,cleanup:false};let agentRows=[],flows=[];let read=false;const jobs=[];const submitted=[];const clouds=new Map();const transfers=new Map();const assignments=[];const sidecars=new Map();const presets=[{id:'preset1',kind:'publishing',name:'Gaming preset',category:'Gaming',favorite:false,platforms:['youtube','instagram'],privacy:'public',accountId:'legacy',title:'{{title}}',caption:'{{filename}} #gaming',overrides:{instagram:{caption:'IG {{title}}'}}},{id:'tags1',kind:'hashtags',name:'Gaming tags',category:'Gaming',favorite:true,hashtags:'#shorts #gaming'}];const freshMedia={id:'m2',name:'new-clip.mp4',state:'approved',created:now,size:100};const tt={id:'p3',media_id:'m1',platform:'tiktok',title:'TikTok Clip',caption:'caption',state:'manual',privacy:'private',due:now,updated:now};const ig={id:'p2',media_id:'m1',platform:'instagram',title:'Meta Clip',caption:'caption',state:'manual',privacy:'public',due:now,updated:now};
  const unscheduled=[{id:'draft-a',media_id:'m2',platform:'instagram',title:'Unscheduled A',caption:'',privacy:'private',state:'draft',due:now,updated:now,lease:0},{id:'draft-b',media_id:'m2',platform:'facebook',title:'Unscheduled B',caption:'',privacy:'private',state:'draft',due:now,updated:now,lease:0}];const plannerWrites=[];let policy={enabled:false,dailyCap:3,accountCap:3,gapMinutes:30};let recurring={revision:0,timezone:'Asia/Jakarta',slots:[],exceptions:[]};
  await page.route('https://postforge.test/**',async route=>{
   const u=new URL(route.request().url()),p=u.pathname;
   if(p.startsWith('/api/')){
    let data={};
    if(p==='/api/state')data={posts:[post,ig,tt],media:[media,freshMedia],audit:[],storageEnabled:true,storageUsed:100,storageLimit:1000,fileLimit:80000000,paused:true};
-   else if(p==='/api/studio')data={counts:[{platform:'youtube',state:'review',total:5}],mediaCounts:[{state:'approved',total:1}],version:'0.5.0',accounts:[{accountId:'legacy',title:'Default channel',connected:true},{accountId:'UC_B',title:'Second channel',connected:false}],tiktok:{configured:true,pullReady:true,accounts:[{id:'TT_A',title:'TikTok Test',connected:true,expiresAt:now+86400}]},meta:{configured:true,accounts:[{target:'instagram:456',platform:'instagram',id:'456',title:'IG Test',connected:true,verifiedAt:now}]}};
+   else if(p==='/api/studio'&&route.request().method()==='POST'){const d=route.request().postDataJSON();if(d.kind==='prefs')workspacePrefs={timezone:d.timezone,dailyTarget:d.dailyTarget,cleanup:d.cleanup};data={ok:true}}
+   else if(p==='/api/studio')data={prefs:workspacePrefs,counts:[{platform:'youtube',state:'review',total:5}],mediaCounts:[{state:'approved',total:1}],version:'0.5.0',accounts:[{accountId:'legacy',title:'Default channel',connected:true},{accountId:'UC_B',title:'Second channel',connected:false}],tiktok:{configured:true,pullReady:true,accounts:[{id:'TT_A',title:'TikTok Test',connected:true,expiresAt:now+86400}]},meta:{configured:true,accounts:[{target:'instagram:456',platform:'instagram',id:'456',title:'IG Test',connected:true,verifiedAt:now}]}};
    else if(p==='/api/studio/workflows'){if(route.request().method()==='POST'){const d=route.request().postDataJSON();flows=[{id:d.id,...d.workflow,revision:d.revision+1}];data=flows[0]}else data={rows:flows,approvalReady:true,jobsReady:true}}
    else if(p==='/api/studio/workflows/jobs')data={rows:[],active:0,total:0,archiveReady:true,archived:u.searchParams.get('view')==='archive',archivedTotal:0};
    else if(p==='/api/studio/workflows/approvals')data={rows:[],pending:0,total:0};
@@ -36,7 +38,7 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
    else if(p==='/api/studio/recurring/next')data={slots:[{due:now+86400}],timezone:'Asia/Jakarta',dailyTarget:3};
    else if(p==='/api/studio/planner/backlog')data={page:0,total:unscheduled.filter(p=>p.state==='draft').length,rows:unscheduled.filter(p=>p.state==='draft'),media:[freshMedia]};
    else if(p==='/api/studio/bulk'){const d=route.request().postDataJSON();plannerWrites.push(d);d.ids.forEach((id,i)=>{const p=unscheduled.find(p=>p.id===id);if(p){p.state='manual';p.due=d.due+i*d.interval*60}});data={results:d.ids.map(id=>({id,ok:true}))}}
-   else if(p==='/api/studio/planner'){const from=Number(u.searchParams.get('from')),to=Number(u.searchParams.get('to')),platform=u.searchParams.get('platform'),status=u.searchParams.get('status'),q=u.searchParams.get('q')||'';const rows=[post,ig,tt,...unscheduled.filter(p=>p.state!=='draft')].filter(p=>p.due>=from&&p.due<to&&(platform==='all'||p.platform===platform)&&(status==='all'||p.state===status)&&p.title.toLowerCase().includes(q.toLowerCase()));data={from,to,total:rows.length,rows,truncated:false,capacity:{timezone:'Asia/Jakarta',enabled:true,dailyCap:3,days:Array.from({length:Math.ceil((to-from)/86400)},(_,i)=>({date:new Date((from+25200+i*86400)*1000).toISOString().slice(0,10),used:3,remaining:0}))}}}
+   else if(p==='/api/studio/planner'){const from=Number(u.searchParams.get('from')),to=Number(u.searchParams.get('to')),platform=u.searchParams.get('platform'),status=u.searchParams.get('status'),q=u.searchParams.get('q')||'';const rows=[post,ig,tt,...unscheduled.filter(p=>p.state!=='draft')].filter(p=>p.due>=from&&p.due<to&&(platform==='all'||p.platform===platform)&&(status==='all'||p.state===status)&&p.title.toLowerCase().includes(q.toLowerCase()));data={from,to,total:rows.length,rows,truncated:false,capacity:{timezone:workspacePrefs.timezone,enabled:true,dailyCap:3,days:zoneDays(from,to,workspacePrefs.timezone).map(d=>({date:d.date,used:3,remaining:0}))}}}
    else if(p==='/api/studio/assets/trash')data={rows:[]};
    else if(p==='/api/studio/assets'){if(route.request().method()==='POST'){const d=route.request().postDataJSON();sidecars.set(d.id,{...(sidecars.get(d.id)||{}),...d,...(d.subtitle?{subtitleName:d.subtitle.name}:{})});data={ok:true}}else data={asset:sidecars.get(u.searchParams.get('id'))||{},variants:[]}}
    else if(p==='/api/studio/library/assign'){const d=route.request().postDataJSON();assignments.push(d);data={results:d.ids.map(id=>({id,ok:true}))}}
@@ -391,6 +393,19 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  await page.locator('.sidebar [data-go=queue][aria-current=page]').waitFor();
  assert.equal(submitted.length,2);assert.equal(submitted[1].id,'p2');assert.deepEqual(submitted[1].expected,edit.snapshot.base);
  assert.equal(submitted[1].caption,'Edit scratch caption');
+ assert.equal(await page.evaluate(()=>Number.isNaN(composerDue('2027-03-14T02:30'))),true);
+ assert.equal(await page.evaluate(()=>Number.isNaN(composerDue('2027-11-07T01:30'))),true);
+ assert.equal(await page.evaluate(()=>composerDue('2027-03-14T03:30')),Date.parse('2027-03-14T10:30:00Z'));
+ await page.locator('.sidebar [data-go=settings]').click();
+ await page.getByRole('button',{name:'Ubah preferensi',exact:true}).click();
+ await page.locator('#studioform input[name=timezone]').fill('America/New_York');
+ page.once('dialog',d=>d.accept());
+ await page.locator('#studioform button[type=submit]').click();
+ await page.getByText('Zona waktu workspace: America/New_York',{exact:false}).waitFor();
+ assert.equal(workspacePrefs.timezone,'America/New_York');
+ await page.locator('.sidebar [data-go=calendar]').click();
+ await page.getByText('Kapasitas global America/New_York',{exact:false}).waitFor();
+ assert.equal(await page.locator('.planner-cell .capacity-full').count(),42);
  await page.setViewportSize({width:390,height:844});await page.locator('.sidebar [data-go=dashboard]').click();await page.getByRole('heading',{name:'Command Center',exact:true}).waitFor();assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2),'mobile dashboard overflow');
  assert.deepEqual(errors,[]);
  }finally{await browser.close()}
