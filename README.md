@@ -121,3 +121,5 @@ Batch 05A: database-backed month/week/day Content Planner with filtering and gua
 Batch 05B: draft backlog, time-slot drag/drop, confirmed bulk scheduling and media-to-composer scheduling. R2 unchanged.
 
 Batch 05C: recurring WIB slot templates, exception dates, weekday drag/drop and advisory next-slot search. No automatic publication.
+
+0.6.3: opt-in atomic scheduling limits, CSV preview and bulk dates, missed schedule recovery, WIB planner. R2 unchanged.

@@ -6,12 +6,12 @@ const pages=['dashboard','compose','calendar','content','analytics','automation'
 test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mobile layout',async()=>{
  const browser=await chromium.launch({headless:true});
  try{
- const page=await browser.newPage({viewport:{width:1440,height:900}}),errors=[];
+ const page=await browser.newPage({viewport:{width:1440,height:900},timezoneId:'America/Los_Angeles'}),errors=[];
  page.on('pageerror',e=>errors.push(e.message));
  const now=Math.floor(Date.now()/1000),post={id:'p1',media_id:'m1',platform:'youtube',title:'Clip A',caption:'caption',state:'review',due:now,updated:now,error:'Mock failure',privacy:'private',attempts:2},media={id:'m1',name:'clip.mp4',state:'approved',created:now,size:100};
  const notification={id:'post:p1:'+now,severity:'error',title:'Publikasi perlu perhatian',detail:'Clip A',at:now,target:'jobs',postId:'p1'};
  let read=false;const jobs=[];const submitted=[];const clouds=new Map();const transfers=new Map();const assignments=[];const sidecars=new Map();const presets=[{id:'preset1',kind:'publishing',name:'Gaming preset',category:'Gaming',favorite:false,platforms:['youtube','instagram'],privacy:'public',accountId:'legacy',title:'{{title}}',caption:'{{filename}} #gaming',overrides:{instagram:{caption:'IG {{title}}'}}},{id:'tags1',kind:'hashtags',name:'Gaming tags',category:'Gaming',favorite:true,hashtags:'#shorts #gaming'}];const freshMedia={id:'m2',name:'new-clip.mp4',state:'approved',created:now,size:100};const tt={id:'p3',media_id:'m1',platform:'tiktok',title:'TikTok Clip',caption:'caption',state:'manual',privacy:'private',due:now,updated:now};const ig={id:'p2',media_id:'m1',platform:'instagram',title:'Meta Clip',caption:'caption',state:'manual',privacy:'public',due:now,updated:now};
- const unscheduled=[{id:'draft-a',media_id:'m2',platform:'instagram',title:'Unscheduled A',caption:'',privacy:'private',state:'draft',due:now,updated:now,lease:0},{id:'draft-b',media_id:'m2',platform:'facebook',title:'Unscheduled B',caption:'',privacy:'private',state:'draft',due:now,updated:now,lease:0}];const plannerWrites=[];let recurring={revision:0,timezone:'Asia/Jakarta',slots:[],exceptions:[]};
+ const unscheduled=[{id:'draft-a',media_id:'m2',platform:'instagram',title:'Unscheduled A',caption:'',privacy:'private',state:'draft',due:now,updated:now,lease:0},{id:'draft-b',media_id:'m2',platform:'facebook',title:'Unscheduled B',caption:'',privacy:'private',state:'draft',due:now,updated:now,lease:0}];const plannerWrites=[];let policy={enabled:false,dailyCap:3,accountCap:3,gapMinutes:30};let recurring={revision:0,timezone:'Asia/Jakarta',slots:[],exceptions:[]};
  await page.route('https://postforge.test/**',async route=>{
   const u=new URL(route.request().url()),p=u.pathname;
   if(p.startsWith('/api/')){
@@ -22,6 +22,9 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
    else if(p==='/api/studio/uploads/start'){const d=route.request().postDataJSON(),id='upload-'+transfers.size;transfers.set(id,{id,size:d.size,offset:0,state:'uploading'});data=transfers.get(id)}
    else if(p==='/api/studio/uploads/part'){const id=u.searchParams.get('id'),v=transfers.get(id);v.offset=route.request().postDataBuffer().length;data=v}
    else if(p==='/api/studio/uploads/complete'){const d=route.request().postDataJSON(),v=transfers.get(d.id);v.state='review';data=v}
+   else if(p==='/api/studio/schedule-policy'){if(route.request().method()==='POST')policy=route.request().postDataJSON();data={policy,timezone:'Asia/Jakarta'}}
+   else if(p==='/api/studio/planner/missed')data={rows:[],truncated:false};
+   else if(p==='/api/studio/planner/import-preview'){const d=route.request().postDataJSON();data={rows:d.rows.map(r=>({...r,ok:true,post:unscheduled.find(p=>p.id===r.id)}))}}
    else if(p==='/api/studio/recurring'){if(route.request().method()==='POST'){const d=route.request().postDataJSON();assert.equal(d.revision,recurring.revision);recurring={...d,revision:d.revision+1,timezone:'Asia/Jakarta'}}data=recurring}
    else if(p==='/api/studio/recurring/next')data={slots:[{due:now+86400}],timezone:'Asia/Jakarta',dailyTarget:3};
    else if(p==='/api/studio/planner/backlog')data={page:0,total:unscheduled.filter(p=>p.state==='draft').length,rows:unscheduled.filter(p=>p.state==='draft'),media:[freshMedia]};
@@ -228,6 +231,22 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  await page.locator('dialog[open]').waitFor({state:'hidden'});
  await page.waitForFunction(()=>!document.querySelector('.planner-backlog [data-post=draft-a]'));
  assert.deepEqual(plannerWrites[0].ids,['draft-a','draft-b']);assert.equal(plannerWrites[0].interval,15);assert.equal(plannerWrites[0].expected[0].state,'draft');
+
+ await page.locator('[data-ext=policy-open]').click();
+ await page.locator('#policyform input[name=enabled]').check();
+ await page.locator('#policyform input[name=dailyCap]').fill('5');
+ await page.locator('#policyform button[type=submit]').click();
+ await page.locator('dialog[open]').waitFor({state:'hidden'});
+ assert.equal(policy.dailyCap,5);assert.equal(policy.enabled,true);
+ await page.locator('[data-ext=policy-missed]').click();
+ await page.getByText('Tidak ada jadwal terlewat.',{exact:true}).waitFor();
+ await page.locator('dialog [data-close]').first().click();
+ await page.locator('[data-ext=policy-csv]').click();
+ await page.locator('#csvscheduleform textarea').fill('post_id,scheduled_wib\ndraft-a,2027-01-15T09:30');
+ await page.locator('#csvscheduleform button[type=submit]').click();
+ await page.getByRole('heading',{name:'Preview jadwal CSV',exact:true}).waitFor();
+ assert.equal(plannerWrites.length,1);
+ await page.locator('dialog [data-close]').first().click();
  await page.locator('[data-ext=planner-mode][data-value=month]').click();await page.locator('.planner-grid').waitFor();
  await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2),'mobile planner overflow');
  await page.setViewportSize({width:390,height:844});await page.locator('.sidebar [data-go=dashboard]').click();await page.getByRole('heading',{name:'Command Center',exact:true}).waitFor();assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2),'mobile dashboard overflow');

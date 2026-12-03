@@ -523,3 +523,26 @@ test('recurring WIB templates: revision guard, exceptions, occupied slot and dai
  assert.equal((await save({revision:1,slots:[],exceptions:[]})).status,200);
  assert.equal((await get('/next?platform=instagram')).slots.length,0);
 });
+
+test('opt-in schedule limits: atomic capacity, same-target spacing, CSV dates and missed recovery',async()=>{
+ const {e,db}=setup(),now=Math.floor(Date.now()/1000),start=Math.floor((now+25200)/86400)*86400-25200+2*86400,at=start+36000;
+ const route='/api/studio/schedule-policy',post=(p,data)=>call(e,p,{method:'POST',data});
+ assert.equal((await call(e,route,{auth:null})).status,401);
+ assert.equal((await post(route,{enabled:true,dailyCap:0,accountCap:2,gapMinutes:30})).status,400);
+ assert.equal((await post(route,{enabled:true,dailyCap:2,accountCap:2,gapMinutes:30})).status,200);
+ for(let i=0;i<5;i++)db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES(?,?,?,?,?,?)").run('policy-m'+i,'clip.mp4',100,'approved',now,'worker');
+ const insert=db.prepare("INSERT INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated) VALUES(?,?,?,?,?,?,?,?,?)");
+ insert.run('policy-old','policy-m0','instagram','Existing','','private',at,'manual',now);
+ insert.run('policy-a','policy-m1','instagram','A','','private',now,'draft',now);
+ insert.run('policy-b','policy-m2','facebook','B','','private',now,'draft',now);
+ insert.run('policy-c','policy-m3','tiktok','C','','private',now-600,'manual',now);
+ const preview=await post('/api/studio/planner/import-preview',{rows:[{id:'policy-a',due:at+900},{id:'policy-b',due:at+3600}]});assert.equal(preview.status,200);const p=await preview.json();assert.ok(p.rows.every(r=>r.ok));
+ const bulk=await post('/api/studio/bulk',{action:'schedule',ids:['policy-a','policy-b'],dates:[at+900,at+3600],due:at+900,interval:0,expected:p.rows.map(r=>({id:r.id,state:r.post.state,due:r.post.due,updated:r.post.updated})),confirm:true,rights:true,madeForKids:false});assert.equal(bulk.status,200);assert.deepEqual((await bulk.json()).results.map(r=>r.ok),[false,true]);
+ const d={action:'save',mode:'schedule',mediaId:'policy-m4',title:'New',caption:'',privacy:'private',platforms:['facebook'],due:at+7200,rights:true,madeForKids:false,accountId:'legacy'};
+ assert.equal((await post('/api/draft',d)).status,409);
+ const missed=await(await call(e,'/api/studio/planner/missed')).json();assert.equal(missed.rows[0].id,'policy-c');
+ assert.equal((await post('/api/studio/bulk',{action:'schedule',ids:['policy-c'],due:at+86400,interval:0,confirm:true,rights:true})).status,200);
+ assert.equal((await(await call(e,'/api/studio/planner/missed')).json()).rows.length,0);
+ assert.equal((await post(route,{enabled:false,dailyCap:2,accountCap:2,gapMinutes:30})).status,200);
+ assert.equal((await post('/api/draft',d)).status,200);
+});
