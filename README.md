@@ -107,3 +107,5 @@ Batch 03F: local publishing monitor, WIB per-account new-job caps and TikTok tok
 Batch 04A: redesigned Content Studio composer with platform tabs, preview, counters and preflight. No change to provider activation or scheduling semantics.
 
 Batch 04B: paginated media library, virtual collections, grid/list and metadata inspector. See docs/STUDIO-API.md.
+
+Batch 04C: opt-in cloud autosave, workspace recovery and version history, separate from actual publishing jobs.

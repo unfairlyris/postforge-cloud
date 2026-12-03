@@ -322,3 +322,28 @@ test('library pagination, search, distribution, virtual collections, access and 
  assert.equal((await call(e,'/api/studio/library/collection',{method:'POST',data:{action:'delete',id:c.id,confirm:true}})).status,200);
  assert.equal((await get('collection=none')).total,30);assert.equal(db.prepare('SELECT COUNT(*) n FROM media').get().n,30);
 });
+
+test('cloud draft workspace: no publish, stale revision protection, five versions, restore and delete',async()=>{
+ const {e,db}=setup(),path='/api/studio/cloud-drafts',id='scratch1';
+ const snap={mediaId:'',title:'',caption:'unfinished',platforms:['youtube','instagram'],privacy:'private',mode:'draft',scheduled:'',accountId:'legacy',madeForKids:false,rights:true,overrides:{instagram:{caption:'ig'}}};
+ const save=(revision,snapshot=snap)=>call(e,path,{method:'POST',data:{id,action:'save',revision,snapshot}});
+ assert.equal((await call(e,path,{auth:null})).status,401);
+ assert.equal((await call(e,path,{method:'POST',headers:{origin:'https://evil.example'},data:{id,action:'save',revision:0,snapshot:snap}})).status,403);
+ let v=await save(0);assert.equal(v.status,200);assert.equal((await v.json()).revision,1);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,0);
+ assert.equal((await save(0)).status,409);
+ assert.equal((await(await save(1)).json()).revision,1);
+ assert.equal((await save(1,{...snap,id:'existing-post'})).status,400);
+ assert.equal((await save(1,{...snap,title:'x'.repeat(101)})).status,400);
+ for(let i=1;i<=7;i++){v=await save(i,{...snap,title:'version '+i});assert.equal(v.status,200);assert.equal((await v.json()).revision,i+1)}
+ const get=async()=>await(await call(e,path+'/detail?id='+id)).json();
+ let d=await get();assert.equal(d.revision,8);assert.equal(d.history.length,5);assert.equal(d.history[0].revision,7);assert.equal(d.snapshot.rights,undefined);assert.equal(d.snapshot.overrides.instagram.caption,'ig');
+ const list=await(await call(e,path)).json();assert.equal(list.rows[0].title,'version 7');assert.equal(list.rows[0].snapshot,undefined);
+ v=await call(e,path,{method:'POST',data:{action:'restore',id,revision:7,fromRevision:6,confirm:true}});assert.equal(v.status,409);
+ v=await call(e,path,{method:'POST',data:{action:'restore',id,revision:8,fromRevision:6,confirm:true}});assert.equal(v.status,200);d=await get();assert.equal(d.revision,9);assert.equal(d.snapshot.title,'version 5');
+ const copy=await call(e,path,{method:'POST',data:{action:'save',id:'copy',revision:0,snapshot:d.snapshot}});assert.equal(copy.status,200);
+ assert.equal((await call(e,path,{method:'POST',data:{action:'delete',id,revision:8,confirm:true}})).status,409);
+ assert.equal((await call(e,path,{method:'POST',data:{action:'delete',id,revision:9,confirm:true}})).status,200);
+ assert.equal((await save(9)).status,409);assert.equal((await call(e,path+'/detail?id='+id)).status,404);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,0);
+});

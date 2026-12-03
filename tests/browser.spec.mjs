@@ -10,7 +10,7 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  page.on('pageerror',e=>errors.push(e.message));
  const now=Math.floor(Date.now()/1000),post={id:'p1',media_id:'m1',platform:'youtube',title:'Clip A',caption:'caption',state:'review',due:now,updated:now,error:'Mock failure',privacy:'private',attempts:2},media={id:'m1',name:'clip.mp4',state:'approved',created:now,size:100};
  const notification={id:'post:p1:'+now,severity:'error',title:'Publikasi perlu perhatian',detail:'Clip A',at:now,target:'jobs',postId:'p1'};
- let read=false;const jobs=[];const submitted=[];const freshMedia={id:'m2',name:'new-clip.mp4',state:'approved',created:now,size:100};const tt={id:'p3',media_id:'m1',platform:'tiktok',title:'TikTok Clip',caption:'caption',state:'manual',privacy:'private',due:now,updated:now};const ig={id:'p2',media_id:'m1',platform:'instagram',title:'Meta Clip',caption:'caption',state:'manual',privacy:'public',due:now,updated:now};
+ let read=false;const jobs=[];const submitted=[];const clouds=new Map();const freshMedia={id:'m2',name:'new-clip.mp4',state:'approved',created:now,size:100};const tt={id:'p3',media_id:'m1',platform:'tiktok',title:'TikTok Clip',caption:'caption',state:'manual',privacy:'private',due:now,updated:now};const ig={id:'p2',media_id:'m1',platform:'instagram',title:'Meta Clip',caption:'caption',state:'manual',privacy:'public',due:now,updated:now};
  await page.route('https://postforge.test/**',async route=>{
   const u=new URL(route.request().url()),p=u.pathname;
   if(p.startsWith('/api/')){
@@ -18,6 +18,8 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
    if(p==='/api/state')data={posts:[post,ig,tt],media:[media,freshMedia],audit:[],storageEnabled:true,storageUsed:100,storageLimit:1000,paused:true};
    else if(p==='/api/studio')data={counts:[{platform:'youtube',state:'review',total:5}],mediaCounts:[{state:'approved',total:1}],version:'0.5.0',accounts:[{accountId:'legacy',title:'Default channel',connected:true},{accountId:'UC_B',title:'Second channel',connected:false}],tiktok:{configured:true,pullReady:true,accounts:[{id:'TT_A',title:'TikTok Test',connected:true,expiresAt:now+86400}]},meta:{configured:true,accounts:[{target:'instagram:456',platform:'instagram',id:'456',title:'IG Test',connected:true,verifiedAt:now}]}};
    else if(p==='/api/studio/center')data={at:now,counts:[{platform:'youtube',state:'review',total:5}],media:[{state:'approved',total:1}],upcoming:[],failures:[post],upcoming24:0,upcoming7:0,completed24:0,dailyTarget:3,workers:[],storage:{enabled:true,used:100,limit:1000},connected:false,paused:true,notifications:[{...notification,read}],unread:read?0:1};
+   else if(p==='/api/studio/cloud-drafts/detail')data=clouds.get(u.searchParams.get('id'));
+   else if(p==='/api/studio/cloud-drafts'){if(route.request().method()==='GET')data={rows:[...clouds.values()].map(v=>({id:v.id,title:v.snapshot.title,revision:v.revision,updated:now}))};else{const d=route.request().postDataJSON(),old=clouds.get(d.id);if((old?.revision||0)!==d.revision)return route.fulfill({status:409,json:{error:'Konflik revisi'}});const v={id:d.id,revision:d.revision+1,updated:now,snapshot:d.snapshot,history:old?[{revision:old.revision,updated:now,snapshot:old.snapshot},...old.history]:[]};clouds.set(d.id,v);data={revision:v.revision,id:v.id}}}
    else if(p==='/api/draft'){submitted.push(route.request().postDataJSON());data={ok:true}}
    else if(p==='/api/studio/library')data={page:Number(u.searchParams.get('page')||0),limit:24,total:25,rows:[{...media,metadata:{tags:'test tag'},distribution:'youtube:review'}],collections:[{id:'c1',name:'Highlights',count:1}]};
    else if(p==='/api/studio/library/detail')data={media:{...media,metadata:{tags:'test tag',transcript:'Example transcript'}},posts:[post]};
@@ -89,6 +91,27 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  await page.locator('.sidebar [data-go=queue][aria-current=page]').waitFor();
  assert.equal(submitted.length,1);assert.equal(submitted[0].accountId,'UC_B');assert.equal(submitted[0].overrides.instagram.caption,'Instagram-specific caption');assert.deepEqual(submitted[0].platforms,['youtube','instagram']);assert.equal(submitted[0].mode,'draft');
  await page.setViewportSize({width:1440,height:900});
+
+ await page.locator('.sidebar [data-go=compose]').click();
+ await page.locator('#compose input[name=title]').fill('Cloud first');
+ await page.locator('[data-ext=cloud-save]').click();
+ await page.waitForFunction(()=>document.querySelector('#cloud-save-status')?.textContent==='Tersimpan di cloud · r1');
+ await page.locator('#compose textarea[name=caption]').fill('Autosaved caption');
+ await page.waitForFunction(()=>document.querySelector('#cloud-save-status')?.textContent==='Tersimpan di cloud · r2');
+ assert.equal(clouds.size,1);const first=[...clouds.values()][0];assert.equal(first.snapshot.caption,'Autosaved caption');assert.equal(submitted.length,1);
+ // Simulate another device's newer revision; local changes must not overwrite it.
+ clouds.set(first.id,{...first,revision:3,snapshot:{...first.snapshot,title:'Other device'}});
+ await page.locator('#compose input[name=title]').fill('Local conflict');
+ await page.waitForFunction(()=>document.querySelector('#cloud-save-status')?.textContent.includes('Konflik revisi'));
+ assert.equal(clouds.get(first.id).snapshot.title,'Other device');
+ await page.locator('[data-ext=cloud-fork]').click();
+ await page.waitForFunction(()=>document.querySelector('#cloud-save-status')?.textContent==='Tersimpan di cloud · r1');
+ assert.equal(clouds.size,2);
+ await page.locator('[data-ext=cloud-list]').click();
+ await page.getByRole('heading',{name:'Cloud drafts',exact:true}).waitFor();
+ await page.locator('dialog [data-ext=cloud-history]').first().click();
+ await page.getByRole('heading',{name:'Riwayat revisi',exact:true}).waitFor();
+ await page.locator('dialog [data-close]').first().click();
  await page.setViewportSize({width:390,height:844});await page.locator('.sidebar [data-go=dashboard]').click();await page.getByRole('heading',{name:'Command Center',exact:true}).waitFor();assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2),'mobile dashboard overflow');
  assert.deepEqual(errors,[]);
  }finally{await browser.close()}
