@@ -124,3 +124,6 @@ No new HTTP endpoint or permission. Existing heartbeat transfer_review count is 
 
 
 0.7.7: optional workflow.graph={entry:nodeId,edges:[{from,port:'true'|'false',to}]}. Omit graph for legacy linear workflow. Entry and reachable acyclic nodes, maximum 8 nodes/16 edges, unique outgoing port, terminal draft nodes, absent port stops. Run follows exactly one deterministic path; records chosen actionNode/platform and branch on condition steps. Dry run no writes; real run still private draft only. Definition snapshot includes graph. Revision and current media checks retained.
+
+
+0.7.8: optional graph.layout maps current node IDs to integer {x,y} (x 0–760, y 0–626); validated server-side and preserved in definition snapshot, never used to determine execution order. Older graphs without layout remain valid.

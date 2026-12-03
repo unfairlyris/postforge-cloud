@@ -37,7 +37,12 @@ function validateGraph(g,nodes,x){
  }
  visit(g.entry);
  if(seen.size!==nodes.length)throw x.error('Semua node harus terhubung dari entry.');
- return {entry:g.entry,edges};
+ const layout={};
+ if(g.layout!==undefined){
+  if(!g.layout||typeof g.layout!=='object'||Array.isArray(g.layout))throw x.error('Layout invalid.');
+  for(const [id,p] of Object.entries(g.layout)){if(!byId.has(id)||!p||!Number.isSafeInteger(p.x)||!Number.isSafeInteger(p.y)||p.x<0||p.x>760||p.y<0||p.y>626)throw x.error('Posisi node invalid.');layout[id]={x:p.x,y:p.y};}
+ }
+ return {entry:g.entry,edges,...(g.layout!==undefined?{layout}:{})};
 }
 function condition(n,m,meta){
  return n.kind==='source'?m.source===n.value:n.kind==='tag'?String(meta.tags||'').toLowerCase().split(/[,;]+/).map(t=>t.trim()).includes(n.value):n.kind==='score'?typeof meta.score==='number'&&meta.score>=n.value:m.size<=n.value;

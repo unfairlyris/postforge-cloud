@@ -642,11 +642,13 @@ test('branching graph: true/false actions, cycle/unreachable rejection and immut
  for(const [id,source] of [['graph-a','openshorts'],['graph-b','browser']])db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES(?,?,?,?,?,?)").run(id,id+'.mp4',100,'approved',now,source);
  const nodes=[{id:'cond',kind:'source',value:'openshorts'},{id:'yes',kind:'draft',platform:'instagram',caption:'A'},{id:'no',kind:'draft',platform:'facebook',caption:'B'}],graph={entry:'cond',edges:[{from:'cond',port:'true',to:'yes'},{from:'cond',port:'false',to:'no'}]};
  const w={name:'Branch',trigger:'approved_scan',enabled:true,nodes,graph};
+ assert.equal((await call(e,path,{method:'POST',data:{action:'save',id:'bad-layout',revision:0,confirm:true,workflow:{...w,graph:{...graph,layout:{cond:{x:-1,y:20}}}}}})).status,400);
  const post=(suffix,data)=>call(e,path+suffix,{method:'POST',data});const save=workflow=>post('',{action:'save',id:'branch',revision:0,confirm:true,workflow});
  assert.equal((await save({...w,graph:{...graph,edges:graph.edges.slice(0,1)}})).status,400);
  assert.equal((await save({...w,graph:{...graph,edges:[...graph.edges,{from:'yes',port:'true',to:'cond'}]}})).status,400);
  const cycleNodes=[{id:'cond',kind:'source',value:'openshorts'},{id:'cond2',kind:'tag',value:'x'},nodes[1]];
  assert.equal((await save({...w,nodes:cycleNodes,graph:{entry:'cond',edges:[{from:'cond',port:'true',to:'cond2'},{from:'cond2',port:'true',to:'cond'},{from:'cond',port:'false',to:'yes'}]}})).status,400);
+ graph.layout={cond:{x:30,y:40},yes:{x:300,y:100},no:{x:300,y:220}};
  assert.equal((await save(w)).status,200);
  const dry=await(await post('/run',{id:'branch',dryRun:true})).json();assert.deepEqual(dry.results.map(r=>[r.steps[0].branch,r.platform,r.status]),[['true','instagram','would_create'],['false','facebook','would_create']]);assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,0);
  const run=await(await post('/run',{id:'branch',dryRun:false,confirm:true})).json();assert.equal(run.created,2);assert.deepEqual(db.prepare('SELECT platform,privacy,state FROM posts ORDER BY platform').all().map(r=>[r.platform,r.privacy,r.state]),[['facebook','private','draft'],['instagram','private','draft']]);
