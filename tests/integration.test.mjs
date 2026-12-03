@@ -74,6 +74,17 @@ test('per-platform caption and title overrides',async()=>{
  assert.equal((await call(e,'/api/draft',{method:'POST',data:d})).status,200);
  assert.equal(db.prepare("SELECT title FROM posts WHERE platform='youtube'").get().title,'YT title');
  assert.equal(db.prepare("SELECT caption FROM posts WHERE platform='tiktok'").get().caption,'TT caption');
+ const rows=db.prepare("SELECT id,platform FROM posts").all(),now=Math.floor(Date.now()/1000),due=now+86400;
+ const edit={...schedule(media,['tiktok']),action:'save',mode:'schedule',id:rows.find(r=>r.platform==='tiktok').id,due,overrides:{tiktok:{privacy:'public',due:due+3600}}};
+ assert.equal((await call(e,'/api/draft',{method:'POST',data:{...edit,overrides:{tiktok:{privacy:'invalid'}}}})).status,400);
+ assert.equal((await call(e,'/api/draft',{method:'POST',data:{...edit,overrides:{tiktok:{due:now-10}}}})).status,400);
+ assert.equal((await call(e,'/api/draft',{method:'POST',data:edit})).status,200);
+ const actual=db.prepare("SELECT privacy,due,state FROM posts WHERE platform='tiktok'").get();assert.equal(actual.privacy,'public');assert.equal(actual.due,due+3600);assert.equal(actual.state,'manual');
+ const media2='override-2';db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES(?,?,?,?,?,?)").run(media2,'clip.mp4',100,'approved',now,'worker');
+ const multi={...schedule(media2,['instagram','facebook']),action:'save',mode:'schedule',due,overrides:{instagram:{privacy:'public',due:due+7200},facebook:{privacy:'unlisted',due:due+86400}}};
+ assert.equal((await call(e,'/api/draft',{method:'POST',data:{...multi,mode:'now'}})).status,400);
+ assert.equal((await call(e,'/api/draft',{method:'POST',data:multi})).status,200);
+ assert.deepEqual(db.prepare("SELECT platform,privacy,due FROM posts WHERE media_id=? ORDER BY platform").all(media2).map(r=>[r.platform,r.privacy,r.due]),[['facebook','unlisted',due+86400],['instagram','public',due+7200]]);
 });
 
 test('command center: aggregate counts, paginated jobs, owner-only read persistence',async()=>{
@@ -364,7 +375,7 @@ test('library pagination, search, distribution, virtual collections, access and 
 
 test('cloud draft workspace: no publish, stale revision protection, five versions, restore and delete',async()=>{
  const {e,db}=setup(),path='/api/studio/cloud-drafts',id='scratch1';
- const snap={mediaId:'',title:'',caption:'unfinished',platforms:['youtube','instagram'],privacy:'private',mode:'draft',scheduled:'',accountId:'legacy',madeForKids:false,rights:true,overrides:{instagram:{caption:'ig'}}};
+ const snap={mediaId:'',title:'',caption:'unfinished',platforms:['youtube','instagram'],privacy:'private',mode:'draft',scheduled:'',accountId:'legacy',madeForKids:false,rights:true,overrides:{instagram:{caption:'ig',privacy:'public',scheduled:'2027-01-20T09:00'}}};
  const save=(revision,snapshot=snap)=>call(e,path,{method:'POST',data:{id,action:'save',revision,snapshot}});
  assert.equal((await call(e,path,{auth:null})).status,401);
  assert.equal((await call(e,path,{method:'POST',headers:{origin:'https://evil.example'},data:{id,action:'save',revision:0,snapshot:snap}})).status,403);
@@ -376,7 +387,7 @@ test('cloud draft workspace: no publish, stale revision protection, five version
  assert.equal((await save(1,{...snap,title:'x'.repeat(101)})).status,400);
  for(let i=1;i<=7;i++){v=await save(i,{...snap,title:'version '+i});assert.equal(v.status,200);assert.equal((await v.json()).revision,i+1)}
  const get=async()=>await(await call(e,path+'/detail?id='+id)).json();
- let d=await get();assert.equal(d.revision,8);assert.equal(d.history.length,5);assert.equal(d.history[0].revision,7);assert.equal(d.snapshot.rights,undefined);assert.equal(d.snapshot.overrides.instagram.caption,'ig');
+ let d=await get();assert.equal(d.revision,8);assert.equal(d.history.length,5);assert.equal(d.history[0].revision,7);assert.equal(d.snapshot.rights,undefined);assert.equal(d.snapshot.overrides.instagram.caption,'ig');assert.equal(d.snapshot.overrides.instagram.privacy,'public');assert.equal(d.snapshot.overrides.instagram.scheduled,'2027-01-20T09:00');
  const list=await(await call(e,path)).json();assert.equal(list.rows[0].title,'version 7');assert.equal(list.rows[0].snapshot,undefined);
  v=await call(e,path,{method:'POST',data:{action:'restore',id,revision:7,fromRevision:6,confirm:true}});assert.equal(v.status,409);
  v=await call(e,path,{method:'POST',data:{action:'restore',id,revision:8,fromRevision:6,confirm:true}});assert.equal(v.status,200);d=await get();assert.equal(d.revision,9);assert.equal(d.snapshot.title,'version 5');

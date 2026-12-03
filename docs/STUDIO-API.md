@@ -160,3 +160,6 @@ No new HTTP endpoint or permission. Existing heartbeat transfer_review count is 
 
 
 0.7.19: planner GET adds capacity:{timezone:'Asia/Jakarta',enabled,dailyCap,days:[{date,used,remaining}]}. Counts all non-draft/non-cancelled posts across platforms and filters over whole WIB days intersecting requested range. remaining is null when policy disabled. Global daily capacity, not per-target availability or a reservation.
+
+
+0.7.20: /api/draft save overrides[platform] may include privacy:'private'|'unlisted'|'public' and due (UTC epoch seconds, only mode schedule, future max 1 year). Missing fields inherit general values; each effective due passes existing transaction scheduling guard. Cloud scratch override may include privacy and scheduled (browser-local string), never triggers publishing. Provider-native delivery constraints unchanged.

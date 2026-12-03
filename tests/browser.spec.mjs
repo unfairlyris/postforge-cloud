@@ -89,6 +89,7 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  await page.locator('[data-ext=composer-tab][data-value=instagram]').click();
  await page.locator('#composer-fields-instagram').waitFor();
  await page.locator('#composer-fields-instagram textarea').fill('Instagram-specific caption');
+ await page.locator('#composer-fields-instagram select[name=privacy_instagram]').selectOption('public');
  await page.locator('#composer-preview-copy').getByText('Instagram-specific caption',{exact:true}).waitFor();
  await page.locator('[data-ext=composer-tab][data-value=youtube]').click();
  await page.locator('#composer-preview-copy').getByText('Shared caption',{exact:true}).waitFor();
@@ -112,7 +113,7 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2),'mobile composer overflow');
  await page.locator('#compose button[type=submit]').click();
  await page.locator('.sidebar [data-go=queue][aria-current=page]').waitFor();
- assert.equal(submitted.length,1);assert.equal(submitted[0].accountId,'UC_B');assert.equal(submitted[0].overrides.instagram.caption,'Instagram-specific caption');assert.deepEqual(submitted[0].platforms,['youtube','instagram']);assert.equal(submitted[0].mode,'draft');
+ assert.equal(submitted.length,1);assert.equal(submitted[0].accountId,'UC_B');assert.equal(submitted[0].overrides.instagram.caption,'Instagram-specific caption');assert.equal(submitted[0].overrides.instagram.privacy,'public');assert.equal(submitted[0].overrides.instagram.due,undefined);assert.deepEqual(submitted[0].platforms,['youtube','instagram']);assert.equal(submitted[0].mode,'draft');
  await page.setViewportSize({width:1440,height:900});
 
  await page.locator('.sidebar [data-go=compose]').click();

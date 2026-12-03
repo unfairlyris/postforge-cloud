@@ -9,7 +9,7 @@ function snapshot(v,x){
  if((mediaId&&!valid(mediaId))||!valid(accountId)||!Array.isArray(v.platforms)||v.platforms.length>4||new Set(v.platforms).size!==v.platforms.length||v.platforms.some(p=>!platforms.includes(p)))throw x.error('Draft target invalid.');
  if(!['private','unlisted','public'].includes(v.privacy)||!['draft','now','schedule'].includes(v.mode))throw x.error('Draft mode invalid.');
  const scheduled=str(v.scheduled||'',40,x),overrides={};
- for(const p of platforms){const o=v.overrides?.[p]||{};overrides[p]={title:str(o.title||'',100,x),caption:str(o.caption||'',4500,x)}}
+ for(const p of platforms){const o=v.overrides?.[p]||{};if(typeof o!=='object'||Array.isArray(o))throw x.error('Override invalid.');const privacy=str(o.privacy??'',12,x),scheduled=str(o.scheduled??'',40,x);if(privacy&&!['private','unlisted','public'].includes(privacy))throw x.error('Privasi override invalid.');overrides[p]={title:str(o.title||'',100,x),caption:str(o.caption||'',4500,x),...(privacy?{privacy}:{}),...(scheduled?{scheduled}:{})}}
  return {mediaId,accountId,platforms:v.platforms,title:str(v.title||'',100,x),caption:str(v.caption||'',4500,x),privacy:v.privacy,mode:v.mode,scheduled,madeForKids:v.madeForKids===true,overrides};
 }
 const parse=v=>{try{return JSON.parse(v)}catch{return null}};

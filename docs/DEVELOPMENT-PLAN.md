@@ -151,3 +151,6 @@ Agent retry and diagnostics hardening: jitter and bounded Retry-After, redacted 
 
 
 05R.5 (0.7.19): global daily-capacity heatmap on existing monthly cells and week/day timelines, aggregated from full database independently of filter and 500-row render cap; zero-filled days, disabled policy reports counts without a limit. Same fixed WIB boundaries as scheduling guards. Advisory only, no slot reservations. Responsive labels and explicit global legend. Configurable IANA timezone/DST remains pending.
+
+
+04R.5 / 03R.4 (0.7.20): per-platform privacy and optional schedule overrides in existing composer tabs and cloud/local scratch drafts. Server validates per-platform future due only in schedule mode and applies each effective due to atomic schedule policy guards and insert/edit. Shared schedule remains required; blank overrides inherit. Non-YouTube jobs remain manual until explicit provider activation; provider-native privacy rules unchanged. Time entry remains browser-local, scheduling policy WIB. Tests for invalid dates/privacy, edit and multi-platform schedules, cloud draft and browser payload. No provider calls or migration.
