@@ -7,7 +7,9 @@ const projection="m.id,m.name,m.size,m.state,m.created,m.source,s.value AS metad
 const joins=" FROM media m LEFT JOIN settings s ON s.key='studio:metadata:'||m.id LEFT JOIN settings c ON c.key='studio:media-collection:'||m.id ";
 const active="m.state IN ('review','approved','rejected') AND NOT EXISTS(SELECT 1 FROM settings t WHERE t.key='studio:trash:'||m.id) AND NOT EXISTS(SELECT 1 FROM settings t WHERE t.key='studio:deleting:'||m.id)";
 const safeMeta=v=>{const a=parse(v)||{};return {tags:a.tags||'',source:a.source||'',duration:a.duration??null,score:a.score??null,transcript:a.transcript||''}};
-const normalize=m=>{const {metadata,...rest}=m;return {...rest,metadata:safeMeta(metadata)}};
+// Existing scalar setting values remain readable; new multiple memberships use a JSON array.
+const membership=value=>"CASE WHEN "+value+" IS NULL THEN '[]' WHEN json_valid("+value+") THEN CASE WHEN json_type("+value+")='array' THEN "+value+" ELSE json_array("+value+") END ELSE json_array("+value+") END";
+const normalize=m=>{const {metadata,collectionId,...rest}=m;const raw=parse(collectionId),collectionIds=Array.isArray(raw)?raw.filter(valid):collectionId?[collectionId]:[];return {...rest,collectionId:collectionIds[0]||null,collectionIds,metadata:safeMeta(metadata)}};
 // Parent is immutable after creation: bounded depth, no move cycles.
 function collectionRows(rows){
  const list=rows.map(v=>{const d=parse(v.value)||{};return {id:v.key.slice(cp.length),name:d.name||'Collection',parentId:d.parentId||null,depth:d.depth||0,count:v.count}});
@@ -24,10 +26,10 @@ export async function libraryRoute(req,e,x,u){
   const w=[active],args=[];
   if(status!=='all'){w.push('m.state=?');args.push(status)}
   if(q){w.push("instr(lower(m.name||' '||m.source||' '||COALESCE(CASE WHEN json_valid(s.value) THEN json_extract(s.value,'$.tags') END,'')||' '||COALESCE(CASE WHEN json_valid(s.value) THEN json_extract(s.value,'$.source') END,'')),lower(?))>0");args.push(q)}
-  if(collection==='none')w.push('c.value IS NULL');else if(collection!=='all'){w.push('c.value=?');args.push(collection)}
+  if(collection==='none')w.push("NOT EXISTS(SELECT 1 FROM json_each("+membership('c.value')+"))");else if(collection!=='all'){w.push("EXISTS(SELECT 1 FROM json_each("+membership('c.value')+") WHERE value=?)");args.push(collection)}
   if(platform==='unused')w.push("NOT EXISTS(SELECT 1 FROM posts p WHERE p.media_id=m.id AND p.state!='cancelled')");else if(platform!=='all'){w.push("EXISTS(SELECT 1 FROM posts p WHERE p.media_id=m.id AND p.platform=? AND p.state!='cancelled')");args.push(platform)}
   const where=' WHERE '+w.join(' AND '),order={new:'m.created DESC,m.id DESC',old:'m.created ASC,m.id ASC',size:'m.size DESC,m.id DESC',name:'m.name COLLATE NOCASE ASC,m.id ASC'}[sort];
-  const [count,rows,collections]=await Promise.all([x.one(e,'SELECT COUNT(*) AS n'+joins+where,...args),x.all(e,'SELECT '+projection+",(SELECT group_concat(p.platform||':'||p.state) FROM posts p WHERE p.media_id=m.id AND p.state!='cancelled') AS distribution"+joins+where+' ORDER BY '+order+' LIMIT ? OFFSET ?',...args,limit,page*limit),x.all(e,"SELECT key,value,(SELECT COUNT(*) FROM settings a JOIN media m ON a.key='studio:media-collection:'||m.id WHERE a.value=substr(settings.key,19) AND "+active+") AS count FROM settings WHERE key LIKE 'studio:collection:%' ORDER BY key LIMIT 100")]);
+  const [count,rows,collections]=await Promise.all([x.one(e,'SELECT COUNT(*) AS n'+joins+where,...args),x.all(e,'SELECT '+projection+",(SELECT group_concat(p.platform||':'||p.state) FROM posts p WHERE p.media_id=m.id AND p.state!='cancelled') AS distribution"+joins+where+' ORDER BY '+order+' LIMIT ? OFFSET ?',...args,limit,page*limit),x.all(e,"SELECT key,value,(SELECT COUNT(*) FROM settings a JOIN media m ON a.key='studio:media-collection:'||m.id WHERE EXISTS(SELECT 1 FROM json_each("+membership('a.value')+") WHERE value=substr(settings.key,19)) AND "+active+") AS count FROM settings WHERE key LIKE 'studio:collection:%' ORDER BY key LIMIT 100")]);
   return {page,limit,total:count.n,rows:rows.map(m=>{const n=normalize(m);delete n.metadata.transcript;return n}),collections:collectionRows(collections)};
  }
  if(p==='/api/studio/library/detail'&&method==='GET'){
@@ -50,13 +52,21 @@ export async function libraryRoute(req,e,x,u){
   }
   if(!valid(d.id))throw x.error('Collection invalid.');
   if(d.action==='rename'){const name=clean(d.name);if(!name)throw x.error('Nama collection wajib.');if(!(await x.run(e,"UPDATE settings SET value=json_set(value,'$.name',?) WHERE key=?",name,cp+d.id)).meta?.changes)throw x.error('Collection tidak ditemukan.',404);return {ok:true}}
-  if(d.action==='delete'&&d.confirm===true){const out=await e.DB.batch([e.DB.prepare("DELETE FROM settings WHERE key=? AND NOT EXISTS(SELECT 1 FROM settings WHERE key LIKE 'studio:collection:%' AND json_extract(value,'$.parentId')=?)").bind(cp+d.id,d.id),e.DB.prepare("DELETE FROM settings WHERE key LIKE 'studio:media-collection:%' AND value=? AND changes()=1").bind(d.id)]);if(!out[0].meta?.changes)throw x.error('Collection tidak ditemukan atau masih memiliki subcollection.',409);return {ok:true}}
+  if(d.action==='delete'&&d.confirm===true){const out=await e.DB.batch([e.DB.prepare("DELETE FROM settings WHERE key=? AND NOT EXISTS(SELECT 1 FROM settings WHERE key LIKE 'studio:collection:%' AND json_extract(value,'$.parentId')=?)").bind(cp+d.id,d.id),e.DB.prepare("UPDATE settings SET value=(SELECT json_group_array(j.value) FROM json_each("+membership('settings.value')+") j WHERE j.value!=?) WHERE key LIKE 'studio:media-collection:%' AND changes()=1 AND EXISTS(SELECT 1 FROM json_each("+membership('settings.value')+") j WHERE j.value=?)").bind(d.id,d.id)]);if(!out[0].meta?.changes)throw x.error('Collection tidak ditemukan atau masih memiliki subcollection.',409);return {ok:true}}
   throw x.error('Tindakan collection invalid.');
  }
  if(p==='/api/studio/library/assign'&&method==='POST'){
   const d=await x.body(req);if(!Array.isArray(d.ids)||!d.ids.length||d.ids.length>25||!d.ids.every(valid)||new Set(d.ids).size!==d.ids.length||!(d.collectionId===null||valid(d.collectionId)))throw x.error('Pilih 1–25 media dan collection valid.');
   if(d.collectionId!==null&&!await x.one(e,'SELECT key FROM settings WHERE key=?',cp+d.collectionId))throw x.error('Collection tidak ditemukan.',404);
-  const batch=d.ids.map(id=>d.collectionId===null?e.DB.prepare("DELETE FROM settings WHERE key=? AND EXISTS(SELECT 1 FROM media WHERE id=? AND state IN ('review','approved','rejected') AND NOT EXISTS(SELECT 1 FROM settings WHERE key IN ('studio:trash:'||media.id,'studio:deleting:'||media.id)))").bind(mp+id,id):e.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE EXISTS(SELECT 1 FROM media WHERE id=? AND state IN ('review','approved','rejected') AND NOT EXISTS(SELECT 1 FROM settings WHERE key IN ('studio:trash:'||media.id,'studio:deleting:'||media.id))) AND EXISTS(SELECT 1 FROM settings WHERE key=?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(mp+id,d.collectionId,id,cp+d.collectionId));
+  const mode=d.mode??'replace';if(!['replace','add','remove'].includes(mode)||(mode!=='replace'&&d.collectionId===null))throw x.error('Mode membership invalid.');
+  const eligible="EXISTS(SELECT 1 FROM media WHERE id=? AND state IN ('review','approved','rejected') AND NOT EXISTS(SELECT 1 FROM settings WHERE key IN ('studio:trash:'||media.id,'studio:deleting:'||media.id)))";
+  const current=membership('settings.value');
+  const batch=d.ids.map(id=>{
+   if(mode==='remove')return e.DB.prepare("UPDATE settings SET value=(SELECT json_group_array(j.value) FROM json_each("+current+") j WHERE j.value!=?) WHERE key=? AND "+eligible+" AND EXISTS(SELECT 1 FROM settings WHERE key=?)").bind(d.collectionId,mp+id,id,cp+d.collectionId);
+   if(d.collectionId===null)return e.DB.prepare("DELETE FROM settings WHERE key=? AND "+eligible).bind(mp+id,id);
+   const update=mode==='replace'?"value=excluded.value":"value=CASE WHEN EXISTS(SELECT 1 FROM json_each("+current+") j WHERE j.value=excluded.value) THEN settings.value ELSE json_insert("+current+",'$[#]',excluded.value) END WHERE json_array_length("+current+")<10 OR EXISTS(SELECT 1 FROM json_each("+current+") j WHERE j.value=excluded.value)";
+   return e.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE "+eligible+" AND EXISTS(SELECT 1 FROM settings WHERE key=?) ON CONFLICT(key) DO UPDATE SET "+update).bind(mp+id,d.collectionId,id,cp+d.collectionId);
+  });
   const results=await e.DB.batch(batch);return {results:d.ids.map((id,i)=>({id,ok:!!results[i].meta?.changes}))};
  }
  throw x.error('Not found.',404);

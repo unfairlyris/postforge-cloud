@@ -145,3 +145,6 @@ Agent retry and diagnostics hardening: jitter and bounded Retry-After, redacted 
 
 
 06I.3a / 06H.3b (0.7.17): draft nodes may link via next port to additional conditions/actions. Bounded one deterministic path, at most one action per platform per path (max four), graph still capped at eight nodes; same atomic insert/evidence transaction, dry run and queue reuse. Approval preview lists each proposed new draft and execution only permits action IDs explicitly in that preview; legacy single-action approval supported. Existing canvas and inspector show NEXT port, no new page. No provider actions. CI required.
+
+
+04R.4 (0.7.18): multiple virtual memberships (max ten per media) using existing media-collection setting; scalar values remain readable, add/remove use atomic SQL JSON update, replace preserves original drag-and-drop semantics. Collection filter/count includes all memberships without duplicating media rows; deletion removes only that membership, existing asset purge removes entire setting. Bulk toolbar adds add/remove; inspector displays memberships. No physical media move, new table or migration. Tests cover old scalar, repeated add, remove, replace, deletion and counts.
