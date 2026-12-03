@@ -291,6 +291,16 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  await page.locator('#wfeditor select[name="edge-'+condId+'-false"]').selectOption(draftId);
  assert.equal(await page.locator('#wfgraph [data-wf-graph-node]').count(),3);
  const draftNode=page.locator('#wfgraph [data-wf-graph-node="'+draftId+'"]');
+ await page.locator('[data-ext=wf-layout]').click();
+ await page.locator('[data-ext=wf-select-all]').click();
+ assert.equal(await page.locator('#wfgraph [aria-pressed=true]').count(),3);
+ const transforms=()=>page.locator('#wfgraph [data-wf-graph-node]').evaluateAll(nodes=>nodes.map(n=>n.getAttribute('transform')));
+ const beforeMove=await transforms();
+ await draftNode.focus();await draftNode.press('ArrowRight');
+ assert.ok((await transforms()).every((v,i)=>v!==beforeMove[i]));
+ await page.locator('[data-ext=wf-undo]').click();assert.deepEqual(await transforms(),beforeMove);
+ await page.locator('[data-ext=wf-select-one]').click();
+ assert.equal(await page.locator('#wfgraph [aria-pressed=true]').count(),1);
  await draftNode.focus();await draftNode.press('ArrowRight');
  await page.locator('[data-ext=wf-undo]').click();
  await page.locator('[data-ext=wf-redo]').click();

@@ -178,3 +178,6 @@ Agent retry and diagnostics hardening: jitter and bounded Retry-After, redacted 
 
 
 06G.2c (0.7.28 cloud / 0.7.8 agent): late subtitle sync on opted-in transferred media; separate local SQLite state/lease, two stable observations, receipt/scope verification, bounded one candidate per scan, digest replay and no overwrite. Existing review-only server endpoint reused; permanent conflicts require review without re-uploading video. Local aggregate diagnostics, no new cloud routes. Actual host/R2 acceptance pending.
+
+
+06H.3c (0.7.29): existing graph canvas supports multi-selection via modifier or explicit toggle, select all/single, clamped group pointer/keyboard movement preserving relative offsets, deterministic graph-order grid auto-layout with undo/redo. Primary node retains single inspector; saved graph layout schema unchanged. Browser regression checks group positions, undo, and selection. Lasso and full production visual audit remain pending.
