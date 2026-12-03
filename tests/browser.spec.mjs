@@ -1,0 +1,46 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {chromium} from 'playwright';
+const pages=['dashboard','compose','calendar','content','analytics','automation','settings','queue','ideas','templates','workers','integrations','health','ai','backup','notifications','jobs'];
+test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mobile layout',async()=>{
+ const browser=await chromium.launch({headless:true});
+ try{
+ const page=await browser.newPage({viewport:{width:1440,height:900}}),errors=[];
+ page.on('pageerror',e=>errors.push(e.message));
+ const now=Math.floor(Date.now()/1000),post={id:'p1',media_id:'m1',platform:'youtube',title:'Clip A',caption:'caption',state:'review',due:now,updated:now,error:'Mock failure',privacy:'private',attempts:2},media={id:'m1',name:'clip.mp4',state:'approved',created:now,size:100};
+ const notification={id:'post:p1:'+now,severity:'error',title:'Publikasi perlu perhatian',detail:'Clip A',at:now,target:'jobs',postId:'p1'};
+ let read=false;const jobs=[];
+ await page.route('https://postforge.test/**',async route=>{
+  const u=new URL(route.request().url()),p=u.pathname;
+  if(p.startsWith('/api/')){
+   let data={};
+   if(p==='/api/state')data={posts:[post],media:[media],audit:[],storageEnabled:true,storageUsed:100,storageLimit:1000,paused:true};
+   else if(p==='/api/studio')data={counts:[{platform:'youtube',state:'review',total:5}],mediaCounts:[{state:'approved',total:1}],version:'0.4.0'};
+   else if(p==='/api/studio/center')data={at:now,counts:[{platform:'youtube',state:'review',total:5}],media:[{state:'approved',total:1}],upcoming:[],failures:[post],upcoming24:0,upcoming7:0,completed24:0,dailyTarget:3,workers:[],storage:{enabled:true,used:100,limit:1000},connected:false,paused:true,notifications:[{...notification,read}],unread:read?0:1};
+   else if(p==='/api/studio/jobs'){jobs.push(u.searchParams.get('status'));data={page:0,total:1,rows:[post]}}
+   else if(p==='/api/studio/notifications'){read=route.request().postDataJSON().read;data={ok:true}}
+   else if(p.startsWith('/api/media/'))return route.fulfill({status:404,body:''});
+   return route.fulfill({json:data});
+  }
+  const assets={'/':['index.html','text/html'],'/app.js':['app.js','text/javascript'],'/style.css':['style.css','text/css'],'/assets/icon.png':['assets/icon.png','image/png']};
+  if(!assets[p])return route.fulfill({status:404,body:''});
+  const [file,type]=assets[p];return route.fulfill({contentType:type,body:await readFile(new URL('../public/'+file,import.meta.url))});
+ });
+ await page.goto('https://postforge.test/');
+ await page.getByRole('heading',{name:'Command Center',exact:true}).waitFor();
+ for(const id of pages){await page.locator('.sidebar [data-go="'+id+'"]').click();await page.locator('.sidebar [data-go="'+id+'"][aria-current="page"]').waitFor();}
+ await page.locator('#jobfilters select[name=status]').selectOption('review');
+ await page.locator('#jobfilters button[type=submit]').click();
+ await page.waitForFunction(()=>!!document.querySelector('table [data-post="p1"]'));
+ assert.ok(jobs.includes('review'));
+ await page.locator('table [data-post="p1"]').click();await page.locator('dialog[open]').waitFor();assert.match(await page.locator('dialog').innerText(),/Clip A/);await page.locator('dialog [data-close]').first().click();
+ await page.keyboard.press('Control+k');await page.locator('#palette-query').fill('Jadwal');await page.locator('#palette-query').press('Enter');await page.locator('.sidebar [data-go=calendar][aria-current=page]').waitFor();
+ await page.locator('.sidebar [data-go=notifications]').click();await page.locator('[data-ext=notice-read]').first().click();await page.getByRole('button',{name:'Tandai belum dibaca',exact:true}).waitFor();assert.equal(read,true);
+ await page.reload();await page.getByRole('button',{name:'Tandai belum dibaca',exact:true}).waitFor();
+ await page.locator('.sidebar [data-go=dashboard]').click();await page.locator('[data-ext=jump][data-value=content][data-id=approved]').first().click();await page.locator('.media-card').first().waitFor();
+ await page.locator('[data-ext=sidebar]').click();await page.locator('.shell.collapsed').waitFor();await page.locator('[data-ext=sidebar]').click();
+ await page.setViewportSize({width:390,height:844});await page.locator('.sidebar [data-go=dashboard]').click();await page.getByRole('heading',{name:'Command Center',exact:true}).waitFor();assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2),'mobile dashboard overflow');
+ assert.deepEqual(errors,[]);
+ }finally{await browser.close()}
+});

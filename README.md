@@ -1,4 +1,4 @@
-# PostForge Cloud / 0.3.1
+# PostForge Cloud / 0.4.0
 
 **Studio extension:** see [STUDIO-API.md](docs/STUDIO-API.md) for current capabilities, read-only API keys, worker heartbeat, YouTube statistics and known limitations. Automatic cleanup defaults OFF unless enabled by the owner. v0.3.0 adds bulk operations, draft-generating rules, drag-and-drop planner, optional AI Studio and YouTube Analytics, metadata backup/limited restore, dark theme, and an optional folder watcher. Legacy setup instructions below remain relevant.
 
@@ -89,3 +89,5 @@ TikTok, Instagram, Facebook: choose platforms, schedule, open queue details, dow
 `npm test` (Node 22+, built-in SQLite). Mock tests exercise auth fail-closed, upload and preview, review, quota, schedule, manual confirmation and deletion, YouTube OAuth and resumable publishing. They are not live tests. Live deployment and Google login must be verified separately. Logs/monitoring, remote backups, bulk upload concurrency, exact scheduling and full platform adapters remain release gates.
 
 Development roadmap and acceptance gates: [docs/DEVELOPMENT-PLAN.md](docs/DEVELOPMENT-PLAN.md).
+
+Batch 02 adds the Command Center, grouped navigation, command palette, notification feed and job monitor. See [development plan](docs/DEVELOPMENT-PLAN.md). Browser checks run in Actions against mock API fixtures; production credentials are never used.

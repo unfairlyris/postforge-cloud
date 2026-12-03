@@ -12,7 +12,7 @@ const fetch=async()=>({ok:true,headers:{get:()=> 'application/json'},json:async(
 const click=(dataset,type='button',form=null)=>events.click({target:{closest:()=>({dataset,type,form,disabled:false})}});
 vm.runInNewContext(source,{document,window,location,fetch,setInterval:()=>0,setTimeout:()=>0,clearTimeout:()=>{}});
 await new Promise(resolve=>setImmediate(resolve));
-for(const page of ['dashboard','compose','calendar','content','analytics','automation','settings','queue','ideas','templates','workers','integrations','health','ai','backup']){
+for(const page of ['dashboard','compose','calendar','content','analytics','automation','settings','queue','ideas','templates','workers','integrations','health','ai','backup','notifications','jobs']){
  await click({go:page});events.hashchange();
  assert.ok(root.innerHTML.includes('data-go="'+page+'" aria-current="page"'),page);
 }

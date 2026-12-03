@@ -46,3 +46,6 @@ Run `python connectors/watch-output.py <finished-output-directory>` on the compu
 
 ## 0.3.1 stabilization
 Bulk operations use a single conditional D1 batch; failed guards are reported per record. Rule execution scans bounded pages via a round-robin cursor, creates private drafts for each matching target with no previous post (including cancelled), and keeps the five-draft limit. Dashboard cards use aggregate DB counts. JSON is bounded to 256 KiB, restore UI splits ide/template records into batches of eight and reports partial progress. This is not a production validation. See DEVELOPMENT-PLAN.md for acceptance gates.
+
+## 0.4.0 Command Center
+GET /api/studio/center returns database aggregates, upcoming windows, current alerts and a bounded audit-derived notification feed. POST /api/studio/notifications with `{ids:[...],read:true|false}` persists up to 400 read IDs. GET /api/studio/jobs?page=0&status=all&platform=all&q= returns 25 active jobs plus total; no OAuth/session secrets. All require owner session; mutation requires same origin. Dashboard completed24 is based on local published state updated within 24h, including manual confirmations, not independently verified publication. No new DB migration. Browser suite uses mocked network, not production. Full notification history and durable execution timeline are later batches.

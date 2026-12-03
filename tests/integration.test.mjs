@@ -74,3 +74,22 @@ test('per-platform caption and title overrides',async()=>{
  assert.equal(db.prepare("SELECT title FROM posts WHERE platform='youtube'").get().title,'YT title');
  assert.equal(db.prepare("SELECT caption FROM posts WHERE platform='tiktok'").get().caption,'TT caption');
 });
+
+test('command center: aggregate counts, paginated jobs, owner-only read persistence',async()=>{
+ const {e,db}=setup();const now=Math.floor(Date.now()/1000);
+ db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES(?,?,?,?,?,?)").run('m1','Clip.mp4',100,'approved',now,'browser');
+ const insert=db.prepare("INSERT INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated) VALUES(?,?,?,?,?,?,?,?,?)");
+ // 26 distinct media so the existing unique media/platform index remains valid.
+ for(let i=0;i<26;i++){const m='media-'+i;db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES(?,?,?,?,?,?)").run(m,'Clip.mp4',1,'approved',now,'browser');insert.run('p'+i,m,'youtube','Upcoming '+i,'','private',now+3600,'scheduled',now);}
+ insert.run('failed','m1','youtube','Failed clip','','private',now-60,'review',now);db.prepare("UPDATE posts SET error='Mock failure' WHERE id='failed'").run();
+ assert.equal((await call(e,'/api/studio/center',{auth:null})).status,401);
+ let r=await call(e,'/api/studio/center');assert.equal(r.status,200);let data=await r.json();
+ assert.equal(data.upcoming24,26);assert.equal(data.upcoming7,26);assert.equal(data.media[0].total,27);assert.equal(data.upcoming.length,10);
+ const n=data.notifications.find(n=>n.postId==='failed');assert.ok(n);assert.equal(n.read,false);
+ assert.equal((await call(e,'/api/studio/notifications',{method:'POST',headers:{origin:'https://evil.example'},data:{ids:[n.id],read:true}})).status,403);
+ assert.equal((await call(e,'/api/studio/notifications',{method:'POST',data:{ids:[n.id],read:true}})).status,200);
+ data=await (await call(e,'/api/studio/center')).json();assert.equal(data.notifications.find(x=>x.id===n.id).read,true);
+ let jobs=await (await call(e,'/api/studio/jobs?status=scheduled&platform=youtube&page=1')).json();assert.equal(jobs.total,26);assert.equal(jobs.rows.length,1);
+ jobs=await (await call(e,'/api/studio/jobs?status=review&q=Failed')).json();assert.equal(jobs.total,1);assert.equal(jobs.rows[0].id,'failed');
+ assert.equal((await call(e,'/api/studio/jobs?status=bogus')).status,400);
+});
