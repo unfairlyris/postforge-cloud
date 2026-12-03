@@ -39,3 +39,7 @@ Keep allow_sidecars false unless you explicitly want subtitle content and ffprob
 
 ## 0.7.5 — Fair discovery and transfer telemetry
 Continuous run retains a bounded traversal iterator across scans, reaching later entries rather than restarting at the first 1,000 each time. Traversal restarts after exhaustion or process restart, depth capped at 32; dry-run/once still single bounded page. No link traversal. Active lease telemetry reports only aggregate server-confirmed byte offsets/total and active count; no file path, name or token. Older heartbeat reports have no progress value. Existing agent card shows progress on refresh, not live streaming. Missing media excluded from transfer counts. Persistent scan cursor across restart, bounded missing-record sweep and completion markers remain open.
+
+
+## 0.7.6 — Optional expired multipart recovery
+Set recover_expired=true in local config only if you want same-agent, same-manifest expired multipart sessions restarted. Default false. A verified completed object always reconciles before restart; mismatched objects, active locks or unconfirmed aborts require review. Only the expired multipart session is aborted; no completed object, local source or other agent session is deleted. Restart uses existing media reservation and re-uploads from server-confirmed zero offset. No actual production acceptance yet.

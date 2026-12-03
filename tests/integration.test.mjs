@@ -648,6 +648,16 @@ test('scoped agent ingest: opt-in, isolation, resumable parts, verified receipt 
  assert.equal((await send(b,'complete',{id:s.id})).status,404);
  const p=await send(a,'part',undefined,e,'&id='+s.id+'&part=1',part);assert.equal(p.status,200);assert.equal((await p.json()).offset,part.length);
  assert.equal((await(await send(a,'start',data)).json()).offset,part.length);
+ const key='studio:upload:'+s.id,session=()=>JSON.parse(db.prepare('SELECT value FROM settings WHERE key=?').get(key).value),setSession=v=>db.prepare('UPDATE settings SET value=? WHERE key=?').run(JSON.stringify(v),key);
+ const old=session();setSession({...old,expires:1});
+ assert.equal((await send(a,'start',data)).status,409);
+ assert.equal((await send(c,'start',{...data,recoverExpired:true})).status,401);
+ objects.set(s.id,new Uint8Array(12).buffer);
+ assert.equal((await send(a,'start',{...data,recoverExpired:true})).status,409);
+ assert.ok(multipart.has(old.uploadId));objects.delete(s.id);
+ const recovered=await(await send(a,'start',{...data,recoverExpired:true})).json();
+ assert.equal(recovered.id,s.id);assert.equal(recovered.offset,0);assert.ok(!multipart.has(old.uploadId));assert.notEqual(session().uploadId,old.uploadId);
+ assert.equal((await send(a,'part',undefined,e,'&id='+s.id+'&part=1',part)).status,200);
  assert.equal((await send(a,'part',undefined,e,'&id='+s.id+'&part=2',last)).status,200);
  const final=await(await send(a,'complete',{id:s.id})).json();assert.equal(final.receipt,true);assert.equal(final.state,'review');assert.equal(final.offset,bytes.length);
  assert.equal((await(await send(a,'start',data)).json()).receipt,true);

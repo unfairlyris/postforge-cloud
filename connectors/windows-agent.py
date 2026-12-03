@@ -22,7 +22,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.7.5"
+VERSION = "0.7.6"
 STATES = ("stabilizing", "ready", "blocked_storage", "oversize", "needs_review", "missing", "paused")
 LIMIT = 1000
 
@@ -64,7 +64,9 @@ def config(path):
         raise ValueError("allow_upload must be boolean.")
     if type(data.get("allow_sidecars", False)) is not bool:
         raise ValueError("allow_sidecars must be boolean.")
-    return {"upload": data.get("allow_upload", False), "sidecars": data.get("allow_sidecars", False), "origin": origin, "id": data["worker_id"], "roots": roots,
+    if type(data.get("recover_expired", False)) is not bool:
+        raise ValueError("recover_expired must be boolean.")
+    return {"upload": data.get("allow_upload", False), "sidecars": data.get("allow_sidecars", False), "recover_expired": data.get("recover_expired", False), "origin": origin, "id": data["worker_id"], "roots": roots,
             "scan": bounded("scan_seconds", 30, 10, 3600),
             "stable": bounded("stable_seconds", 120, 30, 3600),
             "heartbeat": bounded("heartbeat_seconds", 30, 15, 60),
@@ -385,7 +387,10 @@ def transfer_one(db, cfg, token, clock=time.time, send=ingest_request):
         verify()
         # Server's acknowledged manifest fingerprint identifies the same bytes across restart.
         clean=re.sub(r"[^A-Za-z0-9._-]","_",path.stem)[:190]+".mp4"
-        v=send(cfg,token,"start",{"name":clean,"size":size,"hashes":hashes})
+        manifest={"name":clean,"size":size,"hashes":hashes}
+        if cfg.get("recover_expired"):
+            manifest["recoverExpired"]=True
+        v=send(cfg,token,"start",manifest)
         remote=v.get("id")
         offset=v.get("offset")
         if not isinstance(remote,str) or not re.fullmatch(r"[a-f0-9-]{36}",remote) or type(offset) is not int or not 0<=offset<=size or (offset!=size and offset%PART):
@@ -505,7 +510,7 @@ def main(argv=None):
         if args.command == "doctor":
             print(json.dumps({"version": VERSION, "folders": len(cfg["roots"]), "ffprobe": bool(shutil.which("ffprobe")),
                               "token_configured": bool(re.fullmatch(r"pfa_[A-Za-z0-9_-]{43}", os.environ.get("POSTFORGE_AGENT_TOKEN", ""))),
-                              "upload_supported": True, "upload_configured": cfg.get("upload", False), "sidecars_configured": cfg.get("sidecars", False)}))
+                              "upload_supported": True, "upload_configured": cfg.get("upload", False), "sidecars_configured": cfg.get("sidecars", False), "expired_recovery_configured": cfg.get("recover_expired", False)}))
             return 0 if shutil.which("ffprobe") else 2
         if args.command == "scan":
             files = list(candidates(cfg["roots"]))
@@ -529,7 +534,7 @@ def main(argv=None):
                 db.commit()
             print(json.dumps({"version": VERSION, "paused": paused(db), "counts": counts(db),
                               "transfer_errors": transfer_errors(db), "progress": transfer_progress(db), "upload_supported": True,
-                              "upload_configured": cfg.get("upload", False), "sidecars_configured": cfg.get("sidecars", False)}))
+                              "upload_configured": cfg.get("upload", False), "sidecars_configured": cfg.get("sidecars", False), "expired_recovery_configured": cfg.get("recover_expired", False)}))
         finally:
             db.close()
         return 0

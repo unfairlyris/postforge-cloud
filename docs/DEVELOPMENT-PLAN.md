@@ -154,3 +154,6 @@ Agent retry and diagnostics hardening: jitter and bounded Retry-After, redacted 
 
 
 04R.5 / 03R.4 (0.7.20): per-platform privacy and optional schedule overrides in existing composer tabs and cloud/local scratch drafts. Server validates per-platform future due only in schedule mode and applies each effective due to atomic schedule policy guards and insert/edit. Shared schedule remains required; blank overrides inherit. Non-YouTube jobs remain manual until explicit provider activation; provider-native privacy rules unchanged. Time entry remains browser-local, scheduling policy WIB. Tests for invalid dates/privacy, edit and multi-platform schedules, cloud draft and browser payload. No provider calls or migration.
+
+
+06G.2b (0.7.21 cloud / 0.7.6 agent): explicit local recover_expired (default false) requests restart of an expired same-agent/same-manifest locked multipart upload. Verified completed receipt reconciles first; existing mismatched object or unconfirmed abort fails closed. Confirmed abort resets parts and expiry under same reservation, creates replacement multipart; no local file or completed object deletion. Existing browser/owner flows unchanged. Regression covers default denial, mismatched object and successful reset. Actual R2/host acceptance pending.

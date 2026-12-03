@@ -44,6 +44,7 @@ export async function uploadRoute(req,e,x,u){
  if(p==='/api/studio/uploads/start'){
   const d=await x.body(req);
   if(typeof d.name!=='string'||d.name.length>200||!d.name.toLowerCase().endsWith('.mp4')||!Number.isSafeInteger(d.size)||d.size<12||d.size>x.maxFile(e)||!Array.isArray(d.hashes)||d.hashes.length!==Math.ceil(d.size/partSize)||!d.hashes.every(h=>typeof h==='string'&&/^[a-f0-9]{64}$/.test(h)))throw x.error('MP4 atau manifest upload invalid.',400);
+  if(d.recoverExpired!==undefined&&(!agent||typeof d.recoverExpired!=='boolean'))throw x.error('Recovery manifest invalid.');
   const fingerprint=await digest(new TextEncoder().encode(JSON.stringify([d.size,d.hashes]))),ref=namespace+fingerprint;
   let m=await x.one(e,"SELECT * FROM media WHERE source_ref=? AND state!='deleted'",ref);
   if(m&&m.state!=='uploading')return completed(e,x,m,fingerprint);
@@ -58,7 +59,18 @@ export async function uploadRoute(req,e,x,u){
   const s=await lock(e,x,m.id);try{
    // A completed object may have survived a lost response even after session expiry.
    if(await finish(e,x,m,s))return {...display(m),receipt:true,state:'review',offset:m.size,duplicate:true};
-   if(s.v.expires<=x.now())throw x.error('Sesi kedaluwarsa. Batalkan sesi lama sebelum mengulang.',409);
+   if(s.v.expires<=x.now()){
+    if(!agent||d.recoverExpired!==true)throw x.error('Sesi kedaluwarsa. Batalkan sesi lama sebelum mengulang.',409);
+    // Only own expired manifest, locked. Never overwrite any existing object.
+    if(await e.MEDIA.head(m.id))throw x.error('Objek tidak cocok; pemeriksaan owner diperlukan.',409);
+    if(s.v.uploadId){
+     try{await e.MEDIA.resumeMultipartUpload(m.id,s.v.uploadId).abort()}
+     catch{if(await finish(e,x,m,s))return {...display(m),receipt:true,state:'review',offset:m.size,duplicate:true};throw x.error('Abort belum terkonfirmasi; pemeriksaan owner diperlukan.',409)}
+    }
+    if(await finish(e,x,m,s))return {...display(m),receipt:true,state:'review',offset:m.size,duplicate:true};
+    if(await e.MEDIA.head(m.id))throw x.error('Objek tidak cocok; pemeriksaan owner diperlukan.',409);
+    await persist(e,x,m.id,s,{...s.v,parts:[],uploadId:null,expires:x.now()+ttl});
+   }
    if(!s.v.uploadId){const upload=await e.MEDIA.createMultipartUpload(m.id,{httpMetadata:{contentType:'video/mp4'},customMetadata:{fingerprint}});await persist(e,x,m.id,s,{...s.v,uploadId:upload.uploadId})}
    return {...display(m,s.v),locked:false};
   }finally{await release(e,x,m.id,s)}

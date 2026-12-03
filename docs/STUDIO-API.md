@@ -163,3 +163,6 @@ No new HTTP endpoint or permission. Existing heartbeat transfer_review count is 
 
 
 0.7.20: /api/draft save overrides[platform] may include privacy:'private'|'unlisted'|'public' and due (UTC epoch seconds, only mode schedule, future max 1 year). Missing fields inherit general values; each effective due passes existing transaction scheduling guard. Cloud scratch override may include privacy and scheduled (browser-local string), never triggers publishing. Provider-native delivery constraints unchanged.
+
+
+0.7.21: scoped agent ingest/start accepts optional boolean recoverExpired; only an authenticated ingest agent may request it. Expired own manifest resets only after completed receipt check, absence of conflicting object, and confirmed abort. Same media ID/reservation, offset zero. Default false, browser requests cannot opt in. No completed objects or local files deleted.

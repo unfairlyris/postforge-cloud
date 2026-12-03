@@ -12,5 +12,6 @@
   "heartbeat_seconds": 30,
   "max_file_bytes": 80000000,
   "allow_upload": false,
-  "allow_sidecars": false
+  "allow_sidecars": false,
+  "recover_expired": false
 }
