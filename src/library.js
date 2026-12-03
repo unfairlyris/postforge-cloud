@@ -2,20 +2,34 @@
 const valid=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(v);
 const clean=v=>typeof v==='string'?v.trim().slice(0,80):'';
 const parse=v=>{try{return JSON.parse(v)}catch{return null}};
-const cp='studio:collection:',mp='studio:media-collection:';
+export const collectionPrefix='studio:collection:',membershipPrefix='studio:media-collection:',metadataPrefix='studio:metadata:',metadataLimit=1000,tagLimit=300;
+const cp=collectionPrefix,mp=membershipPrefix;
+const bounded=(v,n)=>typeof v==='string'?v.trim().slice(0,n):'';
+const numeric=(v,low,high)=>typeof v==='number'&&Number.isFinite(v)?Math.max(low,Math.min(high,v)):null;
+export const metadataRecord=(d,t)=>({tags:bounded(d.tags,tagLimit),source:bounded(d.source,500),transcript:bounded(d.transcript,6000),score:numeric(d.score,0,100),duration:numeric(d.duration,0,86400),updated:t});
 const projection="m.id,m.name,m.size,m.state,m.created,m.source,s.value AS metadata,c.value AS collectionId,EXISTS(SELECT 1 FROM settings a WHERE a.key='studio:asset:'||m.id AND json_extract(a.value,'$.cover.type') IS NOT NULL) AS hasCover";
 const joins=" FROM media m LEFT JOIN settings s ON s.key='studio:metadata:'||m.id LEFT JOIN settings c ON c.key='studio:media-collection:'||m.id ";
 const active="m.state IN ('review','approved','rejected') AND NOT EXISTS(SELECT 1 FROM settings t WHERE t.key='studio:trash:'||m.id) AND NOT EXISTS(SELECT 1 FROM settings t WHERE t.key='studio:deleting:'||m.id)";
 const safeMeta=v=>{const a=parse(v)||{};return {tags:a.tags||'',source:a.source||'',duration:a.duration??null,score:a.score??null,transcript:a.transcript||''}};
 // Existing scalar setting values remain readable; new multiple memberships use a JSON array.
 const membership=value=>"CASE WHEN "+value+" IS NULL THEN '[]' WHEN json_valid("+value+") THEN CASE WHEN json_type("+value+")='array' THEN "+value+" ELSE json_array("+value+") END ELSE json_array("+value+") END";
-const normalize=m=>{const {metadata,collectionId,...rest}=m;const raw=parse(collectionId),collectionIds=Array.isArray(raw)?raw.filter(valid):collectionId?[collectionId]:[];return {...rest,collectionId:collectionIds[0]||null,collectionIds,metadata:safeMeta(metadata)}};
+const normalize=m=>{const {metadata,collectionId,...rest}=m;const collectionIds=membershipIds(collectionId);return {...rest,collectionId:collectionIds[0]||null,collectionIds,metadata:safeMeta(metadata)}};
 // Parent is immutable after creation: bounded depth, no move cycles.
 function collectionRows(rows){
  const list=rows.map(v=>{const d=parse(v.value)||{};return {id:v.key.slice(cp.length),name:d.name||'Collection',parentId:d.parentId||null,depth:d.depth||0,count:v.count}});
  const byId=new Map(list.map(c=>[c.id,c]));
  for(const c of list){const parts=[c.name],seen=new Set([c.id]);let parent=byId.get(c.parentId);while(parent&&!seen.has(parent.id)&&parts.length<4){seen.add(parent.id);parts.unshift(parent.name);parent=byId.get(parent.parentId)}c.path=parts.join(' / ')}
  return list.sort((a,b)=>a.path.localeCompare(b.path)||a.id.localeCompare(b.id));
+}
+export async function collectionOptions(e,x){return collectionRows(await x.all(e,"SELECT key,value FROM settings WHERE key LIKE 'studio:collection:%' ORDER BY key LIMIT 100")).map(({id,name,path})=>({id,name,path}))}
+export function membershipIds(raw){const v=parse(raw);return Array.isArray(v)?v.filter(valid):raw?[raw]:[]}
+export function collectionAssignment(e,id,collectionId,mode='add',guard='',args=[]){
+ const eligible="EXISTS(SELECT 1 FROM media WHERE id=? AND state IN ('review','approved','rejected') AND NOT EXISTS(SELECT 1 FROM settings WHERE key IN ('studio:trash:'||media.id,'studio:deleting:'||media.id)))"+guard;
+ const current=membership('settings.value');
+ if(mode==='remove')return e.DB.prepare("UPDATE settings SET value=(SELECT json_group_array(j.value) FROM json_each("+current+") j WHERE j.value!=?) WHERE key=? AND "+eligible+" AND EXISTS(SELECT 1 FROM settings WHERE key=?)").bind(collectionId,mp+id,id,...args,cp+collectionId);
+ if(collectionId===null)return e.DB.prepare("DELETE FROM settings WHERE key=? AND "+eligible).bind(mp+id,id,...args);
+ const update=mode==='replace'?"value=excluded.value":"value=CASE WHEN EXISTS(SELECT 1 FROM json_each("+current+") j WHERE j.value=excluded.value) THEN settings.value ELSE json_insert("+current+",'$[#]',excluded.value) END WHERE json_array_length("+current+")<10 OR EXISTS(SELECT 1 FROM json_each("+current+") j WHERE j.value=excluded.value)";
+ return e.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE "+eligible+" AND EXISTS(SELECT 1 FROM settings WHERE key=?) ON CONFLICT(key) DO UPDATE SET "+update).bind(mp+id,collectionId,id,...args,cp+collectionId);
 }
 export async function libraryRoute(req,e,x,u){
  const p=u.pathname,method=req.method;
@@ -59,14 +73,7 @@ export async function libraryRoute(req,e,x,u){
   const d=await x.body(req);if(!Array.isArray(d.ids)||!d.ids.length||d.ids.length>25||!d.ids.every(valid)||new Set(d.ids).size!==d.ids.length||!(d.collectionId===null||valid(d.collectionId)))throw x.error('Pilih 1–25 media dan collection valid.');
   if(d.collectionId!==null&&!await x.one(e,'SELECT key FROM settings WHERE key=?',cp+d.collectionId))throw x.error('Collection tidak ditemukan.',404);
   const mode=d.mode??'replace';if(!['replace','add','remove'].includes(mode)||(mode!=='replace'&&d.collectionId===null))throw x.error('Mode membership invalid.');
-  const eligible="EXISTS(SELECT 1 FROM media WHERE id=? AND state IN ('review','approved','rejected') AND NOT EXISTS(SELECT 1 FROM settings WHERE key IN ('studio:trash:'||media.id,'studio:deleting:'||media.id)))";
-  const current=membership('settings.value');
-  const batch=d.ids.map(id=>{
-   if(mode==='remove')return e.DB.prepare("UPDATE settings SET value=(SELECT json_group_array(j.value) FROM json_each("+current+") j WHERE j.value!=?) WHERE key=? AND "+eligible+" AND EXISTS(SELECT 1 FROM settings WHERE key=?)").bind(d.collectionId,mp+id,id,cp+d.collectionId);
-   if(d.collectionId===null)return e.DB.prepare("DELETE FROM settings WHERE key=? AND "+eligible).bind(mp+id,id);
-   const update=mode==='replace'?"value=excluded.value":"value=CASE WHEN EXISTS(SELECT 1 FROM json_each("+current+") j WHERE j.value=excluded.value) THEN settings.value ELSE json_insert("+current+",'$[#]',excluded.value) END WHERE json_array_length("+current+")<10 OR EXISTS(SELECT 1 FROM json_each("+current+") j WHERE j.value=excluded.value)";
-   return e.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE "+eligible+" AND EXISTS(SELECT 1 FROM settings WHERE key=?) ON CONFLICT(key) DO UPDATE SET "+update).bind(mp+id,d.collectionId,id,cp+d.collectionId);
-  });
+  const batch=d.ids.map(id=>collectionAssignment(e,id,d.collectionId,mode));
   const results=await e.DB.batch(batch);return {results:d.ids.map((id,i)=>({id,ok:!!results[i].meta?.changes}))};
  }
  throw x.error('Not found.',404);

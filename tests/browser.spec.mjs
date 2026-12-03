@@ -20,7 +20,7 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
    if(p==='/api/state')data={posts:[post,ig,tt],media:[media,freshMedia],audit:[],storageEnabled:true,storageUsed:100,storageLimit:1000,fileLimit:80000000,paused:true};
    else if(p==='/api/studio'&&route.request().method()==='POST'){const d=route.request().postDataJSON();if(d.kind==='prefs')workspacePrefs={timezone:d.timezone,dailyTarget:d.dailyTarget,cleanup:d.cleanup};data={ok:true}}
    else if(p==='/api/studio')data={prefs:workspacePrefs,counts:[{platform:'youtube',state:'review',total:5}],mediaCounts:[{state:'approved',total:1}],version:'0.5.0',accounts:[{accountId:'legacy',title:'Default channel',connected:true},{accountId:'UC_B',title:'Second channel',connected:false}],tiktok:{configured:true,pullReady:true,accounts:[{id:'TT_A',title:'TikTok Test',connected:true,expiresAt:now+86400}]},meta:{configured:true,accounts:[{target:'instagram:456',platform:'instagram',id:'456',title:'IG Test',connected:true,verifiedAt:now}]}};
-   else if(p==='/api/studio/workflows'){if(route.request().method()==='POST'){const d=route.request().postDataJSON();flows=[{id:d.id,...d.workflow,revision:d.revision+1}];data=flows[0]}else data={rows:flows,approvalReady:true,jobsReady:true}}
+   else if(p==='/api/studio/workflows'){if(route.request().method()==='POST'){const d=route.request().postDataJSON();flows=[{id:d.id,...d.workflow,revision:d.revision+1}];data=flows[0]}else data={rows:flows,approvalReady:true,jobsReady:true,collections:[{id:'c1',name:'Highlights',path:'Highlights'},{id:'c2',name:'Gaming',path:'Highlights / Gaming'}]}}
    else if(p==='/api/studio/workflows/jobs')data={rows:[],active:0,total:0,archiveReady:true,archived:u.searchParams.get('view')==='archive',archivedTotal:0};
    else if(p==='/api/studio/workflows/approvals')data={rows:[],pending:0,total:0};
    else if(p==='/api/studio/workflows/validate'){const d=route.request().postDataJSON();data={workflow:{...d.workflow,enabled:false}}}
@@ -332,6 +332,17 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  assert.equal(await page.locator('#wfeditor select option[value="youtube:UC_B"]').count(),1);
  assert.equal(await page.locator('#wfeditor select option[value="instagram:456"]').count(),1);
  assert.equal(await page.locator('#wfeditor select option[value="tiktok:TT_A"]').count(),1);
+ assert.equal(await page.locator('.wf-inspector .wf-node:visible').count(),1);
+ assert.deepEqual(flows[0],original);
+ await page.locator('dialog [data-ext=wf-list]').click();
+ await page.locator('[data-ext=wf-duplicate]').click();
+ for(const [kind,value] of [['set_metadata','highlight'],['assign_collection','c1']]){
+  await page.locator('[data-ext=wf-add][data-value='+kind+']').click();
+  const id=await page.locator('#wfeditor select[name=graph-entry] option').last().getAttribute('value');
+  assert.equal(await page.locator('#wfeditor [name="v-'+id+'"]').inputValue(),value);
+  assert.equal(await page.locator('#wfeditor select[name="edge-'+id+'-next"]').count(),1);
+ }
+ assert.equal(await page.locator('#wfgraph [data-wf-graph-node]').count(),5);
  assert.equal(await page.locator('.wf-inspector .wf-node:visible').count(),1);
  assert.deepEqual(flows[0],original);
  await page.locator('dialog [data-ext=wf-list]').click();

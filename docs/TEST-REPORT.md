@@ -19,3 +19,6 @@ At commit ac0d69b4c9321a4e0512124c76c86e2bb75d34d0: 35/35 Node tests, 9/9 Python
 
 ## 0.7.35 and 0.7.36 checkpoint
 0.7.35 commit ca8ab12e28839a9ce0e7ca7093033e2debcec39a: 47/47 Node, 17/17 Python Linux and Windows each, Chromium and Workers Build successful. 0.7.36 adds fixture tests for local capability, cancelled history, stale approval/queue and same-run multi-action consistency, plus palette coverage; check CI on exact new SHA before declaring passed. Production acceptance remains untested.
+
+
+0.7.36 commit 38b5b5e080a831ad5251dfa53c70bbe420f1e2df: all four checks successful (48 Node, 17 Python per OS, Chromium, Workers Build). 0.7.37 adds library action fixture and browser regressions; check exact commit CI before acceptance.

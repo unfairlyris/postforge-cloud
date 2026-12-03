@@ -3,7 +3,7 @@ import {recurringRoute} from './recurring.js';
 import {plannerRoute} from './planner.js';
 import {presetRoute} from './presets.js';
 import {cloudDraftRoute} from './cloud-drafts.js';
-import {libraryRoute} from './library.js';
+import {libraryRoute,metadataRecord,metadataLimit} from './library.js';
 import {monitorRoute} from './monitor.js';
 import {tiktokSnapshot} from './tiktok.js';
 import {metaSnapshot} from './meta.js';
@@ -11,7 +11,7 @@ import {publishingRoute} from './publishing.js';
 import {centerRoute} from './center.js';
 import {bulk,runRules,backup,restore} from './operations.js';
 // Owner-only workspace extensions. Small bounded records use the existing settings table.
-const kinds={idea:200,template:100,metadata:1000,rule:50,worker:30,key:30};
+const kinds={idea:200,template:100,metadata:metadataLimit,rule:50,worker:30,key:30};
 const safe=(v,n=200)=>typeof v==='string'?v.trim().slice(0,n):'';
 const parse=v=>{try{return JSON.parse(v)}catch{return null}};
 const keyOK=v=>typeof v==='string'&&/^[a-zA-Z0-9_-]{1,80}$/.test(v);
@@ -26,7 +26,7 @@ export async function studio(req,e,x){
  const u=new URL(req.url),p=u.pathname,method=req.method;
  if(p==='/api/studio'&&method==='GET'){
   const [ideas,templates,metadata,rules,workers,keys,prefs,yt,counts,mediaCounts,account,accounts,meta,tiktok]=await Promise.all([...['idea','template','metadata','rule','worker','key'].map(k=>list(e,x,k)),get(e,x,prefix+'prefs'),get(e,x,prefix+'youtube'),x.all(e,"SELECT platform,state,COUNT(*) AS total FROM posts GROUP BY platform,state"),x.all(e,"SELECT state,COUNT(*) AS total FROM media GROUP BY state"),x.channelBinding(e),x.accountList(e),metaSnapshot(e,x),tiktokSnapshot(e,x)]);
-  return {ideas,templates,metadata,rules,workers,keys:keys.map(({id,label,created})=>({id,label,created})),prefs:prefs||{cleanup:false,timezone:'Asia/Jakarta',dailyTarget:3},youtube:yt,account,accounts,meta,tiktok,counts,mediaCounts,storage:!!e.MEDIA,aiConfigured:!!(e.OPENAI_API_KEY&&e.OPENAI_MODEL),analyticsConfigured:e.ENABLE_YOUTUBE_ANALYTICS==='1',youtubeCaptionsConfigured:e.ENABLE_YOUTUBE_CAPTIONS==='1',version:'0.7.36'};
+  return {ideas,templates,metadata,rules,workers,keys:keys.map(({id,label,created})=>({id,label,created})),prefs:prefs||{cleanup:false,timezone:'Asia/Jakarta',dailyTarget:3},youtube:yt,account,accounts,meta,tiktok,counts,mediaCounts,storage:!!e.MEDIA,aiConfigured:!!(e.OPENAI_API_KEY&&e.OPENAI_MODEL),analyticsConfigured:e.ENABLE_YOUTUBE_ANALYTICS==='1',youtubeCaptionsConfigured:e.ENABLE_YOUTUBE_CAPTIONS==='1',version:'0.7.37'};
  }
  if(['/api/studio/schedule-policy','/api/studio/planner/missed','/api/studio/planner/import-preview'].includes(p))return schedulePolicy(req,e,x,u);
  if(p==='/api/studio/recurring'||p==='/api/studio/recurring/next')return recurringRoute(req,e,x,u);
@@ -91,7 +91,7 @@ export async function studio(req,e,x){
  let v;
  if(d.kind==='idea'){v={title:safe(d.title,100),notes:safe(d.notes,4000),updated:x.now()};if(!v.title)throw x.error('Judul wajib.')}
  if(d.kind==='template'){v={title:safe(d.title,100),caption:safe(d.caption,4500),updated:x.now()};if(!v.title||!v.caption)throw x.error('Nama dan caption wajib.')}
- if(d.kind==='metadata'){if(!d.id||!await x.one(e,"SELECT id FROM media WHERE id=? AND state!='deleted'",id))throw x.error('Media tidak tersedia.',404);v={tags:safe(d.tags,300),source:safe(d.source,500),transcript:safe(d.transcript,6000),score:num(d.score,0,100),duration:num(d.duration,0,86400),updated:x.now()};}
+ if(d.kind==='metadata'){if(!d.id||!await x.one(e,"SELECT id FROM media WHERE id=? AND state!='deleted'",id))throw x.error('Media tidak tersedia.',404);v=metadataRecord(d,x.now());}
  if(d.kind==='rule'){if(d.platform!==undefined&&!['youtube','tiktok','instagram','facebook'].includes(d.platform))throw x.error('Platform rule invalid.');v={title:safe(d.title,100),tag:safe(d.tag,80),minScore:num(d.minScore,0,100)||0,enabled:d.enabled===true,platform:['youtube','tiktok','instagram','facebook'].includes(d.platform)?d.platform:'youtube',caption:safe(d.caption,4500),updated:x.now()};if(!v.title)throw x.error('Nama rule wajib.')}
  if(d.kind==='key'){if(old)throw x.error('Buat key baru untuk rotasi.');const token='pf_'+x.random();v={label:safe(d.label,100)||'External client',digest:x.b64(await x.sha(token)),created:x.now()};await put(e,x,k,v);return {id,token};}
  await put(e,x,k,v);return {id,ok:true};
