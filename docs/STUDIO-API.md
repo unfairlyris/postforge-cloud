@@ -187,3 +187,6 @@ No new HTTP endpoint or permission. Existing heartbeat transfer_review count is 
 
 
 0.7.28: agent 0.7.8 checks for late stable SRT/VTT siblings after verified media transfer, using existing scoped sidecar endpoint with empty metadata. Existing review-only constraints and owner conflict protections unchanged; no automatic replacement or provider delivery.
+
+
+0.7.30: workspace prefs.timezone (default Asia/Jakarta) governs scheduling policy day boundaries, planner capacity and recurring templates. Existing due timestamps remain UTC epoch seconds. Planner rejects ambiguous/nonexistent DST wall times; recurring skips them. CSV scheduled_wib retains fixed WIB input. Dispatcher monitoring reset remains WIB. No migration.

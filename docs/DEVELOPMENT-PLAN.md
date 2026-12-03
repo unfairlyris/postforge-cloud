@@ -181,3 +181,6 @@ Agent retry and diagnostics hardening: jitter and bounded Retry-After, redacted 
 
 
 06H.3c (0.7.29): existing graph canvas supports multi-selection via modifier or explicit toggle, select all/single, clamped group pointer/keyboard movement preserving relative offsets, deterministic graph-order grid auto-layout with undo/redo. Primary node retains single inspector; saved graph layout schema unchanged. Browser regression checks group positions, undo, and selection. Lasso and full production visual audit remain pending.
+
+
+05R.7 (0.7.30): existing workspace timezone preference now governs planner, daily capacity guards, provider activation, CSV conflict checks and recurring suggestions. IANA day boundaries support 23/25-hour days; ambiguous/nonexistent wall times rejected or skipped. SQL commit guards compare timezone snapshot and provider due to prevent stale bounds. Existing UTC due values unchanged. CSV scheduled_wib remains fixed WIB, composer remains browser-local, dispatcher monitoring reset remains explicitly WIB. No migration. Changing timezone reinterprets recurring templates and capacity days, not existing post instants. Tests cover DST and snapshot guard.

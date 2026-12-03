@@ -1,3 +1,4 @@
+import {workspaceZone} from './timezone.js';
 import {providerActivationGuard,localCancelGuard} from './schedule-policy.js';
 // Experimental TikTok Inbox adapter. No Direct Post or implicit consent.
 const apiRoot='https://open.tiktokapis.com';
@@ -88,7 +89,8 @@ export async function tiktokRoute(req,e,x,u){
   if(!pullReady(e)||!e.MEDIA)throw x.error('Domain media TikTok belum diverifikasi atau R2 belum aktif.',503);
   await access(e,x,d.accountId);
   const guard="id=? AND platform='tiktok' AND state='manual' AND "+localCancelGuard+" AND EXISTS(SELECT 1 FROM media WHERE media.id=posts.media_id AND media.state='approved' AND NOT EXISTS(SELECT 1 FROM settings WHERE key='studio:trash:'||media.id)) AND EXISTS(SELECT 1 FROM oauth WHERE key=?) AND NOT EXISTS(SELECT 1 FROM settings WHERE key='studio:tt-target:'||posts.id)";
-  const policy=providerActivationGuard(d.accountId);
+  const scheduled=await x.one(e,"SELECT due FROM posts WHERE id=?",d.id);if(!scheduled)throw x.error('Post tidak ditemukan.',404);
+  const policy=providerActivationGuard(d.accountId,scheduled.due,await workspaceZone(e,x));
   const rows=await e.DB.batch([e.DB.prepare("UPDATE posts SET state='scheduled',updated=? WHERE "+guard+" AND "+policy.sql).bind(x.now(),d.id,tk(d.accountId),...policy.args),e.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE changes()=1").bind(pk(d.id),d.accountId)]);
   if(!rows[0].meta?.changes||!rows[1].meta?.changes)throw x.error('Pilih job TikTok manual yang belum diunggah.',409);
   return {ok:true};

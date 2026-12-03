@@ -1,3 +1,4 @@
+import {workspaceZone} from './timezone.js';
 import {providerActivationGuard,localCancelGuard} from './schedule-policy.js';
 // Meta Facebook Login for Business; opt-in Reel jobs only.
 const numeric=v=>typeof v==='string'&&/^\d{1,32}$/.test(v);
@@ -83,7 +84,8 @@ export async function metaRoute(req,e,x,u){
   const platform=d.target.split(':')[0],a=read(await get(e,x,infoKey(d.target)));
   if(!a||!await x.one(e,'SELECT key FROM oauth WHERE key=?',tokenKey(d.target)))throw x.error('Akun target belum terhubung.',409);
   const guard="id=? AND platform=? AND state='manual' AND privacy='public' AND "+localCancelGuard+" AND EXISTS(SELECT 1 FROM media WHERE media.id=posts.media_id AND media.state='approved' AND NOT EXISTS(SELECT 1 FROM settings WHERE key='studio:trash:'||media.id)) AND EXISTS(SELECT 1 FROM oauth WHERE key=?) AND NOT EXISTS(SELECT 1 FROM settings WHERE key='studio:meta-target:'||posts.id)";
-  const policy=providerActivationGuard(d.target);
+  const scheduled=await x.one(e,"SELECT due FROM posts WHERE id=?",d.id);if(!scheduled)throw x.error('Post tidak ditemukan.',404);
+  const policy=providerActivationGuard(d.target,scheduled.due,await workspaceZone(e,x));
   const rows=await e.DB.batch([e.DB.prepare("UPDATE posts SET state='scheduled',updated=? WHERE "+guard+" AND "+policy.sql).bind(x.now(),d.id,platform,tokenKey(d.target),...policy.args),e.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE changes()=1").bind(targetKey(d.id),d.target)]);
   if(!rows[0].meta?.changes||!rows[1].meta?.changes)throw x.error('Pilih job manual public yang belum diunggah.',409);return {ok:true};
  }

@@ -978,3 +978,19 @@ test('workflow archives retain terminal evidence and replay; only live records c
  assert.equal((await(await call(e,path+'/approvals?view=archive')).json()).rows[0].id,pending.id);
  assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,0);
 });
+
+
+test('workspace IANA timezone: DST bounds and ambiguous wall times, capacity and atomic timezone guard',async()=>{
+ const {dayBounds,wallParse,zoneDayStart}=await import('../src/timezone.js');
+ assert.equal(dayBounds(Date.parse('2027-03-14T12:00:00Z')/1000,'America/New_York').end-dayBounds(Date.parse('2027-03-14T12:00:00Z')/1000,'America/New_York').start,23*3600);
+ assert.equal(dayBounds(Date.parse('2027-11-07T12:00:00Z')/1000,'America/New_York').end-dayBounds(Date.parse('2027-11-07T12:00:00Z')/1000,'America/New_York').start,25*3600);
+ assert.ok(Number.isNaN(wallParse('2027-03-14T02:30','America/New_York')));
+ assert.ok(Number.isNaN(wallParse('2027-11-07T01:30','America/New_York')));
+ assert.equal(wallParse('2027-03-14T03:30','America/New_York'),Date.parse('2027-03-14T07:30:00Z'));
+ const {e,db}=setup(),now=Math.floor(Date.now()/1000),tz='America/New_York',start=zoneDayStart('2027-03-14',tz),end=zoneDayStart('2027-03-15',tz);
+ db.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)").run('studio:prefs',JSON.stringify({timezone:tz,dailyTarget:3}));
+ for(let i=0;i<2;i++){db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES(?,?,?,?,?,?)").run('tz-m'+i,'clip.mp4',100,'approved',now,'worker');db.prepare("INSERT INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated) VALUES(?,?,?,?,?,?,?,?,?)").run('tz-p'+i,'tz-m'+i,'instagram','TZ','','private',i?end:start,'manual',now)}
+ const plan=await(await call(e,'/api/studio/planner?from='+start+'&to='+end)).json();assert.equal(plan.capacity.timezone,tz);assert.deepEqual(plan.capacity.days.map(d=>[d.date,d.used]),[['2027-03-14',1]]);
+ const {scheduleGuard}=await import('../src/schedule-policy.js');const g=scheduleGuard(start,'instagram','legacy','',tz);assert.equal(db.prepare('SELECT '+g.sql+' AS ok').get(...g.args).ok,1);
+ db.prepare("UPDATE settings SET value=? WHERE key='studio:prefs'").run(JSON.stringify({timezone:'Asia/Jakarta'}));assert.equal(db.prepare('SELECT '+g.sql+' AS ok').get(...g.args).ok,0);
+});

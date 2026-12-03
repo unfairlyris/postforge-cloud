@@ -1,12 +1,11 @@
+import {workspaceZone,wallStamp,wallParse,dayBounds,zoneDays,zoneDayStart,dailyCounts,nextDate} from './timezone.js';
 import {policyKey,defaults,targetExpr} from './schedule-policy.js';
 // Recurring suggestions are templates only; they never create posts.
 // This slice uses explicitly fixed Asia/Jakarta (UTC+07:00), not browser timezone.
-const key='studio:recurring-slots',tz='Asia/Jakarta',shift=7*3600,day=86400;
+const key='studio:recurring-slots';
 const platforms=['youtube','instagram','facebook','tiktok'];
 const validId=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(v);
-const dateKey=t=>new Date((t+shift)*1000).toISOString().slice(0,10);
-const dayStart=t=>Math.floor((t+shift)/day)*day-shift;
-const weekday=t=>new Date((t+shift)*1000).getUTCDay();
+const weekday=date=>new Date(date+'T00:00:00Z').getUTCDay();
 const parse=v=>{try{return JSON.parse(v)}catch{return null}};
 const dateValid=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&v>='2020-01-01'&&v<='2100-12-31'&&Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
 function normalize(d,x){
@@ -21,7 +20,7 @@ function normalize(d,x){
 }
 async function config(e,x){const raw=(await x.one(e,'SELECT value FROM settings WHERE key=?',key))?.value;const v=parse(raw);return {raw,value:v||{revision:0,slots:[],exceptions:[]}}}
 export async function recurringRoute(req,e,x,u){
- const p=u.pathname;
+ const p=u.pathname,tz=await workspaceZone(e,x);
  if(p==='/api/studio/recurring'&&req.method==='GET'){const {value}=await config(e,x);return {...value,timezone:tz}}
  if(p==='/api/studio/recurring'&&req.method==='POST'){
   const d=await x.body(req);if(!Number.isSafeInteger(d.revision)||d.revision<0||d.revision>=2147483647)throw x.error('Revisi invalid.');
@@ -33,20 +32,20 @@ export async function recurringRoute(req,e,x,u){
  if(p==='/api/studio/recurring/next'&&req.method==='GET'){
   const platform=u.searchParams.get('platform'),accountId=platform==='youtube'?u.searchParams.get('accountId')||'legacy':'manual';
   if(!platforms.includes(platform)||!validId(accountId))throw x.error('Target invalid.');
-  const {value}=await config(e,x),slots=value.slots.filter(s=>s.enabled&&s.platform===platform&&s.accountId===accountId),now=x.now(),first=dayStart(now),end=first+31*day;
+  const {value}=await config(e,x),slots=value.slots.filter(s=>s.enabled&&s.platform===platform&&s.accountId===accountId),now=x.now(),first=dayBounds(now,tz).start;let endDate=dayBounds(now,tz).date;for(let i=0;i<31;i++)endDate=nextDate(endDate);const end=zoneDayStart(endDate,tz),period=zoneDays(first,end,tz);
   const prefs=parse((await x.one(e,"SELECT value FROM settings WHERE key='studio:prefs'"))?.value),target=Number.isInteger(prefs?.dailyTarget)&&prefs.dailyTarget>=1&&prefs.dailyTarget<=100?prefs.dailyTarget:3;
   if(!slots.length)return {slots:[],timezone:tz,dailyTarget:target,reason:'Tidak ada slot aktif untuk target ini.'};
   const policy=parse((await x.one(e,'SELECT value FROM settings WHERE key=?',policyKey))?.value)||defaults;
   const effectiveTarget=policy.enabled?Math.min(target,policy.dailyCap):target,gap=policy.enabled?Math.max(60,policy.gapMinutes*60):60;
   const [counts,occupied]=await Promise.all([
-   x.all(e,"SELECT CAST((due+25200)/86400 AS INTEGER) AS d,COUNT(*) AS n FROM posts WHERE due>=? AND due<? AND state NOT IN ('draft','cancelled') GROUP BY d",first,end),
+   dailyCounts(e,x,period),
    x.all(e,"SELECT due FROM posts WHERE due>=? AND due<? AND state NOT IN ('draft','cancelled') AND platform=? AND "+targetExpr('posts')+"=? LIMIT 5001",first-gap,end+gap,platform,accountId)
   ]);
   if(occupied.length>5000)throw x.error('Terlalu banyak jadwal untuk saran slot.',409);
-  const days=new Map(counts.map(v=>[Number(v.d),Number(v.n)])),used=occupied.map(v=>Number(v.due)),targetDays=new Map(),exceptions=new Set(value.exceptions),results=[];
-  for(const due of used){const d=Math.floor((due+shift)/day);targetDays.set(d,(targetDays.get(d)||0)+1)}
-  for(let i=0;i<31;i++){const t=first+i*day,date=dateKey(t),d=Math.floor((t+shift)/day);if(exceptions.has(date)||(days.get(d)||0)>=effectiveTarget||(policy.enabled&&(targetDays.get(d)||0)>=policy.accountCap))continue;
-   for(const s of slots.filter(s=>s.weekday===weekday(t)).sort((a,b)=>a.minute-b.minute)){const due=t+s.minute*60;if(due<=now||used.some(v=>policy.enabled?Math.abs(v-due)<gap:Math.floor(v/60)===Math.floor(due/60)))continue;results.push({id:s.id,due,date,minute:s.minute,platform,accountId});if(results.length===10)return {slots:results,timezone:tz,dailyTarget:target,policyApplied:!!policy.enabled}}
+  const days=counts,used=occupied.map(v=>Number(v.due)),targetDays=new Map(),exceptions=new Set(value.exceptions),results=[];
+  for(const due of used){const d=wallStamp(due*1000,tz).slice(0,10);targetDays.set(d,(targetDays.get(d)||0)+1)}
+  for(const {date} of period){const d=date;if(exceptions.has(date)||(days.get(d)||0)>=effectiveTarget||(policy.enabled&&(targetDays.get(d)||0)>=policy.accountCap))continue;
+   for(const s of slots.filter(s=>s.weekday===weekday(date)).sort((a,b)=>a.minute-b.minute)){const due=wallParse(date+'T'+String(Math.floor(s.minute/60)).padStart(2,'0')+':'+String(s.minute%60).padStart(2,'0'),tz)/1000;if(!Number.isFinite(due)||due<=now||used.some(v=>policy.enabled?Math.abs(v-due)<gap:Math.floor(v/60)===Math.floor(due/60)))continue;results.push({id:s.id,due,date,minute:s.minute,platform,accountId});if(results.length===10)return {slots:results,timezone:tz,dailyTarget:target,policyApplied:!!policy.enabled}}
   }
   return {slots:results,timezone:tz,dailyTarget:target,policyApplied:!!policy.enabled,reason:results.length?undefined:'Tidak ada slot tersedia dalam 31 hari.'};
  }
