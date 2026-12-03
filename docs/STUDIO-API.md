@@ -121,3 +121,6 @@ No new HTTP endpoint or permission. Existing heartbeat transfer_review count is 
 
 
 0.7.6: GET /api/studio/workflows/history?offset=0|20|40|60|80 returns {rows,offset,hasMore}, capped at latest 100 runs. New runs include evidence:'atomic', created, definition:{trigger,nodes}, and committed per-media outcomes; older pending results become unknown_legacy with evidence:'legacy' instead of reconstructing success from current posts. No new endpoint or publishing capability.
+
+
+0.7.7: optional workflow.graph={entry:nodeId,edges:[{from,port:'true'|'false',to}]}. Omit graph for legacy linear workflow. Entry and reachable acyclic nodes, maximum 8 nodes/16 edges, unique outgoing port, terminal draft nodes, absent port stops. Run follows exactly one deterministic path; records chosen actionNode/platform and branch on condition steps. Dry run no writes; real run still private draft only. Definition snapshot includes graph. Revision and current media checks retained.

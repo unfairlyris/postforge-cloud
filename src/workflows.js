@@ -1,4 +1,4 @@
-// Bounded linear workflows, no arbitrary code, network actions, or direct publishing.
+// Bounded deterministic branching workflows; no arbitrary code, network actions, or publishing.
 const prefix='studio:workflow:',history='studio:workflow-run:';
 const valid=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(v);
 const platforms=['youtube','instagram','facebook','tiktok'];
@@ -6,10 +6,10 @@ const get=(e,x,id)=>x.one(e,'SELECT value FROM settings WHERE key=?',prefix+id);
 const parse=v=>JSON.parse(v);
 function validate(d,x){
  if(typeof d.name!=='string'||!d.name.trim()||d.name.length>100||typeof d.enabled!=='boolean'||!['manual','approved_scan'].includes(d.trigger)||!Array.isArray(d.nodes)||d.nodes.length<1||d.nodes.length>8)throw x.error('Workflow invalid.');
- let action=false;const ids=new Set(),nodes=d.nodes.map(n=>{
+ const graphMode=d.graph!=null;let action=false;const ids=new Set(),nodes=d.nodes.map(n=>{
   if(!n||!valid(n.id)||ids.has(n.id))throw x.error('Node invalid.');ids.add(n.id);
-  if(n.kind==='draft'){if(action||!platforms.includes(n.platform)||typeof n.caption!=='string'||n.caption.length>4500)throw x.error('Action draft invalid.');action=true;return {id:n.id,kind:n.kind,platform:n.platform,caption:n.caption}}
-  if(action)throw x.error('Action draft harus menjadi node terakhir.');
+  if(n.kind==='draft'){if((action&&!graphMode)||!platforms.includes(n.platform)||typeof n.caption!=='string'||n.caption.length>4500)throw x.error('Action draft invalid.');action=true;return {id:n.id,kind:n.kind,platform:n.platform,caption:n.caption}}
+  if(action&&!graphMode)throw x.error('Action draft harus menjadi node terakhir.');
   if(n.kind==='source'&&['browser','openshorts','worker'].includes(n.value))return {id:n.id,kind:n.kind,value:n.value};
   if(n.kind==='tag'&&typeof n.value==='string'&&n.value.trim()&&n.value.length<=80)return {id:n.id,kind:n.kind,value:n.value.trim().toLowerCase()};
   if(n.kind==='score'&&Number.isFinite(n.value)&&n.value>=0&&n.value<=100)return {id:n.id,kind:n.kind,value:n.value};
@@ -17,7 +17,46 @@ function validate(d,x){
   throw x.error('Condition invalid.');
  });
  if(!action)throw x.error('Satu action draft diperlukan.');
- return {name:d.name.trim(),enabled:d.enabled,trigger:d.trigger,nodes};
+ const graph=graphMode?validateGraph(d.graph,nodes,x):null;
+ return {name:d.name.trim(),enabled:d.enabled,trigger:d.trigger,nodes,...(graph?{graph}:{})};
+}
+function validateGraph(g,nodes,x){
+ const byId=new Map(nodes.map(n=>[n.id,n])),ports=new Set(),out=new Map();
+ if(!g||!byId.has(g.entry)||!Array.isArray(g.edges)||g.edges.length>16)throw x.error('Graph invalid.');
+ const edges=g.edges.map(e=>{
+  if(!e||!byId.has(e.from)||!byId.has(e.to)||e.from===e.to||byId.get(e.from).kind==='draft'||!['true','false'].includes(e.port))throw x.error('Koneksi graph invalid.');
+  const k=e.from+':'+e.port;if(ports.has(k))throw x.error('Satu koneksi per port.');ports.add(k);
+  if(!out.has(e.from))out.set(e.from,[]);out.get(e.from).push(e.to);
+  return {from:e.from,port:e.port,to:e.to};
+ });
+ const visiting=new Set(),seen=new Set();
+ function visit(id){
+  if(visiting.has(id))throw x.error('Graph tidak boleh memiliki siklus.');
+  if(seen.has(id))return;
+  visiting.add(id);for(const to of out.get(id)||[])visit(to);visiting.delete(id);seen.add(id);
+ }
+ visit(g.entry);
+ if(seen.size!==nodes.length)throw x.error('Semua node harus terhubung dari entry.');
+ return {entry:g.entry,edges};
+}
+function condition(n,m,meta){
+ return n.kind==='source'?m.source===n.value:n.kind==='tag'?String(meta.tags||'').toLowerCase().split(/[,;]+/).map(t=>t.trim()).includes(n.value):n.kind==='score'?typeof meta.score==='number'&&meta.score>=n.value:m.size<=n.value;
+}
+function traverse(w,m,meta){
+ const steps=[];
+ if(!w.graph){
+  for(const n of w.nodes.slice(0,-1)){const ok=condition(n,m,meta);steps.push({node:n.id,ok});if(!ok)return {steps,action:null}}
+  return {steps,action:w.nodes.at(-1)};
+ }
+ const byId=new Map(w.nodes.map(n=>[n.id,n])),edges=new Map(w.graph.edges.map(e=>[e.from+':'+e.port,e.to]));
+ let current=w.graph.entry;
+ for(let i=0;current&&i<w.nodes.length;i++){
+  const n=byId.get(current);if(!n)throw Error('Invalid stored workflow graph.');
+  if(n.kind==='draft')return {steps,action:n};
+  const ok=condition(n,m,meta);steps.push({node:n.id,ok,branch:ok?'true':'false'});current=edges.get(n.id+':'+String(ok));
+ }
+ if(current)throw Error('Invalid stored workflow cycle.');
+ return {steps,action:null};
 }
 async function execute(e,x,id,row,dry,mediaId=null,automatic=false){
  const w=parse(row.value),key=prefix+id;
@@ -27,23 +66,19 @@ async function execute(e,x,id,row,dry,mediaId=null,automatic=false){
  const cursorKey='studio:workflow-cursor:'+id;
  const cursor=(!mediaId&&!dry?(await x.one(e,'SELECT value FROM settings WHERE key=?',cursorKey))?.value:'')||'';
  const rows=await x.all(e,"SELECT m.id,m.name,m.source,m.size,s.value AS metadata FROM media m LEFT JOIN settings s ON s.key='studio:metadata:'||m.id WHERE m.state='approved' AND "+(mediaId?'m.id=?':'m.id>?')+" ORDER BY m.id LIMIT 10",mediaId||cursor);
- const action=w.nodes.at(-1),results=[],stmts=[],time=x.now(),runId=x.id();
+ const results=[],stmts=[],time=x.now(),runId=x.id();
  for(const m of rows){
   let meta={};try{meta=JSON.parse(m.metadata)||{}}catch{}
-  const steps=[];let pass=true;
-  for(const n of w.nodes.slice(0,-1)){
-   const ok=n.kind==='source'?m.source===n.value:n.kind==='tag'?String(meta.tags||'').toLowerCase().split(/[,;]+/).map(t=>t.trim()).includes(n.value):n.kind==='score'?typeof meta.score==='number'&&meta.score>=n.value:m.size<=n.value;
-   steps.push({node:n.id,ok});if(!ok){pass=false;break}
-  }
-  const existing=pass&&!!await x.one(e,'SELECT id FROM posts WHERE media_id=? AND platform=? LIMIT 1',m.id,action.platform);
-  const item={mediaId:m.id,name:m.name,steps,status:!pass?'filtered':existing?'duplicate':dry?'would_create':'pending'};
-  results.push(item);if(!pass||existing||dry)continue;
+  const {steps,action}=traverse(w,m,meta);
+  const existing=action&&!!await x.one(e,'SELECT id FROM posts WHERE media_id=? AND platform=? LIMIT 1',m.id,action.platform);
+  const item={mediaId:m.id,name:m.name,steps,...(action?{actionNode:action.id,platform:action.platform}:{}),status:!action?'filtered':existing?'duplicate':dry?'would_create':'pending'};
+  results.push(item);if(!action||existing||dry)continue;
   const postId=x.id();item.postId=postId;
   stmts.push({item,index:results.length-1,stmt:e.DB.prepare("INSERT OR IGNORE INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated,made_for_kids) SELECT ?,?,?,?,?,'private',?,'draft',?,0 WHERE EXISTS(SELECT 1 FROM media WHERE id=? AND state='approved' AND size=? AND source=? AND (SELECT value FROM settings WHERE key='studio:metadata:'||media.id) IS ?) AND NOT EXISTS(SELECT 1 FROM posts WHERE media_id=? AND platform=?) AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)").bind(postId,m.id,action.platform,m.name.replace(/\.[^.]+$/,'').slice(0,100)||'Untitled clip',action.caption,time,time,m.id,m.size,m.source,m.metadata,m.id,action.platform,key,row.value)});
  }
  if(dry)return {dryRun:true,results,created:0};
  // Record the definition and each actual insert outcome atomically.
- const run={id:runId,workflowId:id,name:w.name,revision:w.revision,at:time,automatic,evidence:'atomic',definition:{trigger:w.trigger,nodes:w.nodes},created:0,results};
+ const run={id:runId,workflowId:id,name:w.name,revision:w.revision,at:time,automatic,evidence:'atomic',definition:{trigger:w.trigger,nodes:w.nodes,...(w.graph?{graph:w.graph}:{})},created:0,results};
  const statements=[e.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)").bind(history+runId,JSON.stringify(run),key,row.value)];
  for(const v of stmts){
   statements.push(v.stmt,e.DB.prepare("UPDATE settings SET value=json_set(value,?,CASE WHEN changes()=1 THEN 'created' ELSE 'skipped' END,'$.created',json_extract(value,'$.created')+CASE WHEN changes()=1 THEN 1 ELSE 0 END) WHERE key=?").bind('$.results['+v.index+'].status',history+runId));

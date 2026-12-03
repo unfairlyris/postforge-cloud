@@ -635,3 +635,21 @@ test('workflow validation, dry run, filtered media, private draft, dedup, histor
  const first=await(await call(e,path+'/history')).json();assert.equal(first.rows.length,20);assert.equal(first.hasMore,true);
  const second=await(await call(e,path+'/history?offset=20')).json();assert.equal(second.rows.length,5);assert.equal(second.hasMore,false);assert.ok(second.rows.every(r=>!first.rows.some(q=>q.id===r.id)));
 });
+
+
+test('branching graph: true/false actions, cycle/unreachable rejection and immutable graph evidence',async()=>{
+ const {e,db}=setup(),now=Math.floor(Date.now()/1000),path='/api/studio/workflows';
+ for(const [id,source] of [['graph-a','openshorts'],['graph-b','browser']])db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES(?,?,?,?,?,?)").run(id,id+'.mp4',100,'approved',now,source);
+ const nodes=[{id:'cond',kind:'source',value:'openshorts'},{id:'yes',kind:'draft',platform:'instagram',caption:'A'},{id:'no',kind:'draft',platform:'facebook',caption:'B'}],graph={entry:'cond',edges:[{from:'cond',port:'true',to:'yes'},{from:'cond',port:'false',to:'no'}]};
+ const w={name:'Branch',trigger:'approved_scan',enabled:true,nodes,graph};
+ const post=(suffix,data)=>call(e,path+suffix,{method:'POST',data});const save=workflow=>post('',{action:'save',id:'branch',revision:0,confirm:true,workflow});
+ assert.equal((await save({...w,graph:{...graph,edges:graph.edges.slice(0,1)}})).status,400);
+ assert.equal((await save({...w,graph:{...graph,edges:[...graph.edges,{from:'yes',port:'true',to:'cond'}]}})).status,400);
+ const cycleNodes=[{id:'cond',kind:'source',value:'openshorts'},{id:'cond2',kind:'tag',value:'x'},nodes[1]];
+ assert.equal((await save({...w,nodes:cycleNodes,graph:{entry:'cond',edges:[{from:'cond',port:'true',to:'cond2'},{from:'cond2',port:'true',to:'cond'},{from:'cond',port:'false',to:'yes'}]}})).status,400);
+ assert.equal((await save(w)).status,200);
+ const dry=await(await post('/run',{id:'branch',dryRun:true})).json();assert.deepEqual(dry.results.map(r=>[r.steps[0].branch,r.platform,r.status]),[['true','instagram','would_create'],['false','facebook','would_create']]);assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,0);
+ const run=await(await post('/run',{id:'branch',dryRun:false,confirm:true})).json();assert.equal(run.created,2);assert.deepEqual(db.prepare('SELECT platform,privacy,state FROM posts ORDER BY platform').all().map(r=>[r.platform,r.privacy,r.state]),[['facebook','private','draft'],['instagram','private','draft']]);
+ const saved=(await(await call(e,path+'/history')).json()).rows.find(r=>r.id===run.id);assert.deepEqual(saved.definition.graph,graph);assert.equal(saved.created,2);
+ const again=await(await post('/run',{id:'branch',dryRun:false,confirm:true})).json();assert.equal(again.created,0);
+});

@@ -264,11 +264,18 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  await page.locator('[data-wf-kind=source]').dispatchEvent('dragstart',{dataTransfer:wfTransfer});
  await page.locator('[data-wf-drop="0"]').dispatchEvent('drop',{dataTransfer:wfTransfer});
  assert.equal(await page.locator('[data-wf-node]').count(),1);
+ await page.locator('[data-ext=wf-branch]').click();
+ await page.locator('[data-ext=wf-add][data-value=draft]').click();
+ const draftId=await page.locator('#wfeditor select[name=graph-entry] option').last().getAttribute('value');
+ const condId=await page.locator('#wfeditor select[name=graph-entry] option').first().getAttribute('value');
+ await page.locator('#wfeditor select[name="edge-'+condId+'-false"]').selectOption(draftId);
+ await page.locator('#wfeditor select[name="v-'+draftId+'"]').selectOption('facebook');
  await page.locator('#wfeditor input[name=enabled]').check();
  await page.locator('#wfeditor input[name=confirm]').check();
  await page.locator('#wfeditor button[type=submit]').click();
  await page.getByRole('heading',{name:'Visual Workflow Builder',exact:true}).waitFor();
  assert.deepEqual(flows[0].nodes.map(n=>n.kind),['source','draft']);
+ assert.equal(flows[0].graph.edges.length,2);assert.equal(flows[0].nodes.length,3);assert.equal(flows[0].nodes.at(-1).platform,'facebook');
  await page.locator('[data-ext=wf-run]').click();
  await page.locator('#wfrun select[name=mediaId]').selectOption('m1');
  await page.locator('#wfrun input[name=confirm]').check();
