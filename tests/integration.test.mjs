@@ -212,3 +212,50 @@ test('Meta OAuth, explicit public opt-in, private R2 upload, verification and am
  }
  }finally{globalThis.fetch=previous}
 });
+
+test('TikTok Inbox OAuth, capability-only download, inbox vs published, and ambiguous init',async()=>{
+ const previous=globalThis.fetch;let e,account='TT_A',status='PROCESSING_DOWNLOAD',cap='',inits=0,ambiguous=false;
+ globalThis.fetch=async(url,opts={})=>{const u=new URL(String(url));if(u.hostname!=='open.tiktokapis.com')return previous(url,opts);
+ if(u.pathname==='/v2/oauth/token/')return js({open_id:account,access_token:'tt-private-token',scope:'user.info.basic,video.upload',expires_in:86400});
+ assert.equal(opts.headers.Authorization,'Bearer tt-private-token');
+ if(u.pathname==='/v2/user/info/')return js({data:{user:{open_id:account,display_name:'TikTok A'}},error:{code:'ok'}});
+ if(u.pathname==='/v2/post/publish/inbox/video/init/'){inits++;const source=JSON.parse(opts.body).source_info;assert.equal(source.source,'PULL_FROM_URL');cap=new URL(source.video_url).pathname;assert.match(cap,/^\/api\/tiktok-media\/[A-Za-z0-9_-]{43}$/);
+ const r=await call(e,cap,{auth:null,headers:{range:'bytes=0-9'}});assert.equal(r.status,206);assert.equal((await r.arrayBuffer()).byteLength,10);
+ if(ambiguous)throw Error('ambiguous init');return js({data:{publish_id:'inbox_test'},error:{code:'ok'}})}
+ if(u.pathname==='/v2/post/publish/status/fetch/'){assert.equal(JSON.parse(opts.body).publish_id,'inbox_test');return js({data:{status},error:{code:'ok'}})}
+ throw Error('Unexpected TikTok endpoint');};
+ try{
+ const setupData=setup();e=setupData.e;const {db,objects}=setupData;Object.assign(e,{TIKTOK_CLIENT_KEY:'mock',TIKTOK_CLIENT_SECRET:'secret',TIKTOK_VERIFIED_MEDIA_ORIGIN:origin});
+ assert.equal((await call(e,'/api/studio/tiktok',{auth:null})).status,401);
+ assert.equal((await call(e,'/api/tiktok-media/'+'x'.repeat(43),{auth:null})).status,404);
+ async function login(target=null){const r=await call(e,'/api/studio/tiktok/start',{method:'POST',data:{accountId:target}});assert.equal(r.status,200);return new URL((await r.json()).url).searchParams.get('state')}
+ let state=await login();assert.equal((await call(e,'/api/studio/tiktok/callback?code=x&state=bad')).status,403);assert.equal((await call(e,'/api/studio/tiktok/callback?code=x&state='+state)).status,303);assert.equal((await call(e,'/api/studio/tiktok/callback?code=x&state='+state)).status,403);
+ state=await login('TT_A');account='TT_B';assert.equal((await call(e,'/api/studio/tiktok/callback?code=x&state='+state)).status,409);account='TT_A';
+ assert.ok(!db.prepare("SELECT value FROM oauth WHERE key='tiktok:TT_A'").get().value.includes('tt-private-token'));
+ const snap=await(await call(e,'/api/studio/tiktok')).json();assert.equal(snap.accounts[0].id,'TT_A');assert.ok(!JSON.stringify(snap).includes('tt-private-token'));
+ async function make(){const m=await(await upload(e)).json();await call(e,'/api/review',{method:'POST',data:{id:m.id,state:'approved'}});assert.equal((await call(e,'/api/schedule',{method:'POST',data:schedule(m.id,['tiktok'])})).status,200);return db.prepare("SELECT * FROM posts WHERE media_id=?").get(m.id)}
+ let p=await make(),opt={id:p.id,accountId:'TT_A',confirm:true};
+ assert.equal((await call(e,'/api/studio/tiktok/enable',{method:'POST',data:{...opt,confirm:false}})).status,400);
+ assert.equal((await call({...e,TIKTOK_VERIFIED_MEDIA_ORIGIN:''},'/api/studio/tiktok/enable',{method:'POST',data:opt})).status,503);
+ assert.equal((await call(e,'/api/studio/tiktok/enable',{method:'POST',data:opt})).status,200);
+ assert.equal((await call(e,'/api/studio/tiktok/disconnect',{method:'POST',data:{accountId:'TT_A',confirm:true}})).status,409);
+ await call(e,'/api/scheduler',{method:'POST',data:{paused:false}});await tick(e);assert.equal(inits,1);
+ assert.equal(db.prepare('SELECT state FROM posts WHERE id=?').get(p.id).state,'processing');
+ assert.equal((await call(e,'/api/media/'+p.media_id,{auth:null})).status,401);
+ assert.equal((await call(e,cap,{auth:null,method:'HEAD'})).headers.get('content-length'),'100');
+ assert.equal((await call(e,cap+'?x=1',{auth:null})).status,404);
+ const key=db.prepare("SELECT key FROM settings WHERE key LIKE 'studio:tt-download:%'").get().key;assert.ok(!key.includes(cap.split('/').pop()));
+ const saved=db.prepare('SELECT value FROM settings WHERE key=?').get(key).value;
+ db.prepare('UPDATE settings SET value=? WHERE key=?').run(JSON.stringify({...JSON.parse(saved),exp:1}),key);
+ assert.equal((await call(e,cap,{auth:null})).status,404);db.prepare('UPDATE settings SET value=? WHERE key=?').run(saved,key);
+ status='SEND_TO_USER_INBOX';db.exec('UPDATE posts SET next_try=0');await tick(e);
+ assert.equal(db.prepare('SELECT state FROM posts WHERE id=?').get(p.id).state,'processing');
+ assert.equal(objects.size,1);assert.equal((await call(e,cap,{auth:null})).status,404);
+ const ev=JSON.parse(db.prepare('SELECT value FROM settings WHERE key=?').get('studio:remote:'+p.id).value);assert.equal(ev.status,'SEND_TO_USER_INBOX');
+ status='PUBLISH_COMPLETE';db.exec('UPDATE posts SET next_try=0');await tick(e);assert.equal(db.prepare('SELECT state FROM posts WHERE id=?').get(p.id).state,'published');assert.equal(inits,1);
+ p=await make();ambiguous=true;assert.equal((await call(e,'/api/studio/tiktok/enable',{method:'POST',data:{...opt,id:p.id}})).status,200);
+ await tick(e);assert.equal(db.prepare('SELECT state FROM posts WHERE id=?').get(p.id).state,'review');
+ assert.equal((await call(e,'/api/studio/tiktok/resume-status',{method:'POST',data:{id:p.id,confirm:true}})).status,409);
+ assert.equal((await call(e,cap,{auth:null})).status,404);await tick(e);assert.equal(inits,2);
+ }finally{globalThis.fetch=previous}
+});

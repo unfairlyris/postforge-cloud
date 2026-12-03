@@ -35,6 +35,8 @@ Implementation slice 03C (0.4.3): D1-backed bounded dispatcher, account-local pa
 
 Implementation slice 03D (0.4.4): Facebook Login for Business, explicit selection of returned Pages and linked professional Instagram accounts, encrypted Page token vault, opt-in per public manual job, immutable targets, direct R2 binary upload, staged processing/publish verification and conservative review on ambiguity. No new binding, no public R2 URL. Provider permission and live test pending. No automatic activation of legacy manual jobs. No Meta automatic retry or remote cancellation/reconciliation UI yet. 03E/03F pending.
 
+Implementation slice 03E (0.4.5): experimental TikTok Login Kit, account identity, encrypted short-lived token, explicit Inbox opt-in, immutable target, private R2 via time-limited capability URL and verified domain PULL_FROM_URL, provider status polling, distinction between Inbox and completed publication, conservative ambiguous-init handling and status-only recovery. No Direct Post, automatic refresh or final privacy verification. Provider approval and verified URL property are prerequisites. 03F remains pending; CI runs regression across all earlier batches.
+
 ## Batch 04 — Professional content studio (0.6)
 Visual: two-column composer with platform tabs, vertical preview, counters, validation summary; media grid/list, search/filter, collection navigation, details drawer; presets and ideas.
 Function: cloud autosave + revision conflict, platform-specific settings supported by actual adapters, reusable presets, duplicate draft safely, direct upload/approval flow, library pagination, tags/collections, ffprobe metadata, thumbnail/sidecar, upload progress/resume, retention and recycle bin.
