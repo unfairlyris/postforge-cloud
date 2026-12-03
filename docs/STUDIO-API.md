@@ -130,3 +130,6 @@ No new HTTP endpoint or permission. Existing heartbeat transfer_review count is 
 
 
 0.7.9: Meta/TikTok enable operations recheck enabled scheduling limits against current due within guarded transaction. Recurring next suggestions additionally apply enabled policy and return policyApplied when suggestions are evaluated. Non-YouTube remains platform-wide; suggestions are advisory and final scheduling revalidates.
+
+
+0.7.10: collection create accepts parentId (null/root default); returns parentId/depth. Library collection rows add parentId, depth, path; count and collection filter remain direct members only. Parent immutable; maximum depth 3; delete parent with children returns 409. No media deletion.

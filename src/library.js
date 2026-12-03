@@ -8,6 +8,13 @@ const joins=" FROM media m LEFT JOIN settings s ON s.key='studio:metadata:'||m.i
 const active="m.state IN ('review','approved','rejected') AND NOT EXISTS(SELECT 1 FROM settings t WHERE t.key='studio:trash:'||m.id) AND NOT EXISTS(SELECT 1 FROM settings t WHERE t.key='studio:deleting:'||m.id)";
 const safeMeta=v=>{const a=parse(v)||{};return {tags:a.tags||'',source:a.source||'',duration:a.duration??null,score:a.score??null,transcript:a.transcript||''}};
 const normalize=m=>{const {metadata,...rest}=m;return {...rest,metadata:safeMeta(metadata)}};
+// Parent is immutable after creation: bounded depth, no move cycles.
+function collectionRows(rows){
+ const list=rows.map(v=>{const d=parse(v.value)||{};return {id:v.key.slice(cp.length),name:d.name||'Collection',parentId:d.parentId||null,depth:d.depth||0,count:v.count}});
+ const byId=new Map(list.map(c=>[c.id,c]));
+ for(const c of list){const parts=[c.name],seen=new Set([c.id]);let parent=byId.get(c.parentId);while(parent&&!seen.has(parent.id)&&parts.length<4){seen.add(parent.id);parts.unshift(parent.name);parent=byId.get(parent.parentId)}c.path=parts.join(' / ')}
+ return list.sort((a,b)=>a.path.localeCompare(b.path)||a.id.localeCompare(b.id));
+}
 export async function libraryRoute(req,e,x,u){
  const p=u.pathname,method=req.method;
  if(p==='/api/studio/library'&&method==='GET'){
@@ -21,7 +28,7 @@ export async function libraryRoute(req,e,x,u){
   if(platform==='unused')w.push("NOT EXISTS(SELECT 1 FROM posts p WHERE p.media_id=m.id AND p.state!='cancelled')");else if(platform!=='all'){w.push("EXISTS(SELECT 1 FROM posts p WHERE p.media_id=m.id AND p.platform=? AND p.state!='cancelled')");args.push(platform)}
   const where=' WHERE '+w.join(' AND '),order={new:'m.created DESC,m.id DESC',old:'m.created ASC,m.id ASC',size:'m.size DESC,m.id DESC',name:'m.name COLLATE NOCASE ASC,m.id ASC'}[sort];
   const [count,rows,collections]=await Promise.all([x.one(e,'SELECT COUNT(*) AS n'+joins+where,...args),x.all(e,'SELECT '+projection+",(SELECT group_concat(p.platform||':'||p.state) FROM posts p WHERE p.media_id=m.id AND p.state!='cancelled') AS distribution"+joins+where+' ORDER BY '+order+' LIMIT ? OFFSET ?',...args,limit,page*limit),x.all(e,"SELECT key,value,(SELECT COUNT(*) FROM settings a JOIN media m ON a.key='studio:media-collection:'||m.id WHERE a.value=substr(settings.key,19) AND "+active+") AS count FROM settings WHERE key LIKE 'studio:collection:%' ORDER BY key LIMIT 100")]);
-  return {page,limit,total:count.n,rows:rows.map(m=>{const n=normalize(m);delete n.metadata.transcript;return n}),collections:collections.map(v=>({id:v.key.slice(cp.length),name:parse(v.value)?.name||'Collection',count:v.count})).sort((a,b)=>a.name.localeCompare(b.name))};
+  return {page,limit,total:count.n,rows:rows.map(m=>{const n=normalize(m);delete n.metadata.transcript;return n}),collections:collectionRows(collections)};
  }
  if(p==='/api/studio/library/detail'&&method==='GET'){
   const id=u.searchParams.get('id');if(!valid(id))throw x.error('Media ID invalid.');
@@ -33,12 +40,17 @@ export async function libraryRoute(req,e,x,u){
   const d=await x.body(req);
   if(d.action==='create'){
    const name=clean(d.name);if(!name)throw x.error('Nama collection wajib.');
-   const id=x.id(),r=await x.run(e,"INSERT INTO settings(key,value) SELECT ?,? WHERE (SELECT COUNT(*) FROM settings WHERE key LIKE 'studio:collection:%')<100",cp+id,JSON.stringify({name}));
-   if(!r.meta?.changes)throw x.error('Batas 100 collection tercapai.',409);return {id,name};
+   const parentId=d.parentId??null;if(parentId!==null&&!valid(parentId))throw x.error('Parent collection invalid.');
+   const parent=parentId?await x.one(e,'SELECT value FROM settings WHERE key=?',cp+parentId):null;
+   if(parentId&&!parent)throw x.error('Parent collection tidak ditemukan.',404);
+   const depth=parent?Number(parse(parent.value)?.depth||0)+1:0;
+   if(!Number.isSafeInteger(depth)||depth<0||depth>3)throw x.error('Maksimal empat tingkat collection.');
+   const id=x.id(),r=await x.run(e,"INSERT INTO settings(key,value) SELECT ?,? WHERE (SELECT COUNT(*) FROM settings WHERE key LIKE 'studio:collection:%')<100"+(parent?" AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)":""),cp+id,JSON.stringify({name,parentId,depth}),...(parent?[cp+parentId,parent.value]:[]));
+   if(!r.meta?.changes)throw x.error('Batas 100 collection atau parent berubah.',409);return {id,name,parentId,depth};
   }
   if(!valid(d.id))throw x.error('Collection invalid.');
-  if(d.action==='rename'){const name=clean(d.name);if(!name)throw x.error('Nama collection wajib.');if(!(await x.run(e,"UPDATE settings SET value=? WHERE key=?",JSON.stringify({name}),cp+d.id)).meta?.changes)throw x.error('Collection tidak ditemukan.',404);return {ok:true}}
-  if(d.action==='delete'&&d.confirm===true){await e.DB.batch([e.DB.prepare("DELETE FROM settings WHERE key LIKE 'studio:media-collection:%' AND value=?").bind(d.id),e.DB.prepare("DELETE FROM settings WHERE key=?").bind(cp+d.id)]);return {ok:true}}
+  if(d.action==='rename'){const name=clean(d.name);if(!name)throw x.error('Nama collection wajib.');if(!(await x.run(e,"UPDATE settings SET value=json_set(value,'$.name',?) WHERE key=?",name,cp+d.id)).meta?.changes)throw x.error('Collection tidak ditemukan.',404);return {ok:true}}
+  if(d.action==='delete'&&d.confirm===true){const out=await e.DB.batch([e.DB.prepare("DELETE FROM settings WHERE key=? AND NOT EXISTS(SELECT 1 FROM settings WHERE key LIKE 'studio:collection:%' AND json_extract(value,'$.parentId')=?)").bind(cp+d.id,d.id),e.DB.prepare("DELETE FROM settings WHERE key LIKE 'studio:media-collection:%' AND value=? AND changes()=1").bind(d.id)]);if(!out[0].meta?.changes)throw x.error('Collection tidak ditemukan atau masih memiliki subcollection.',409);return {ok:true}}
   throw x.error('Tindakan collection invalid.');
  }
  if(p==='/api/studio/library/assign'&&method==='POST'){

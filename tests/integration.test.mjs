@@ -330,7 +330,18 @@ test('library pagination, search, distribution, virtual collections, access and 
  v=await get('collection='+c.id);assert.equal(v.total,2);assert.equal(v.collections.find(x=>x.id===c.id).count,2);
  assert.equal((await call(e,'/api/studio/library/collection',{method:'POST',data:{action:'rename',id:c.id,name:'New name'}})).status,200);
  assert.equal((await get()).collections[0].name,'New name');
- assert.equal((await call(e,'/api/studio/library/collection',{method:'POST',data:{action:'delete',id:c.id,confirm:true}})).status,200);
+ const col=data=>call(e,'/api/studio/library/collection',{method:'POST',data});
+ assert.equal((await col({action:'create',name:'Orphan',parentId:'missing'})).status,404);
+ const child=await(await col({action:'create',name:'Shorts',parentId:c.id})).json();assert.equal(child.depth,1);
+ const grand=await(await col({action:'create',name:'Gaming',parentId:child.id})).json();
+ const leaf=await(await col({action:'create',name:'Clips',parentId:grand.id})).json();assert.equal(leaf.depth,3);
+ assert.equal((await col({action:'create',name:'Too deep',parentId:leaf.id})).status,400);
+ assert.equal((await col({action:'rename',id:child.id,name:'Highlights'})).status,200);
+ assert.equal((await get()).collections.find(x=>x.id===leaf.id).path,'New name / Highlights / Gaming / Clips');
+ assert.equal((await col({action:'delete',id:c.id,confirm:true})).status,409);
+ assert.equal((await get('collection='+c.id)).total,2);
+ for(const id of [leaf.id,grand.id,child.id])assert.equal((await col({action:'delete',id,confirm:true})).status,200);
+ assert.equal((await col({action:'delete',id:c.id,confirm:true})).status,200);
  assert.equal((await get('collection=none')).total,30);assert.equal(db.prepare('SELECT COUNT(*) n FROM media').get().n,30);
 });
 

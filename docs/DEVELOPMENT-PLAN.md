@@ -121,3 +121,6 @@ Agent retry and diagnostics hardening: jitter and bounded Retry-After, redacted 
 
 
 03R.1 / 05R.1 (0.7.9): recheck workspace/platform limits atomically when enabling Meta or TikTok manual jobs, excluding self; recurring suggestions respect enabled policy daily cap, target cap and cross-day spacing, with no reservation or writes. Platform-wide non-YouTube caps intentionally conservative (not independent provider account caps). Existing fixed WIB semantics unchanged. Added regression cases for both provider transitions and recurring suggestions. No live provider calls, migration or billing changes.
+
+
+04R.1 (0.7.10): nested virtual collections up to four levels (root depth 0), parent chosen on create, immutable parent, CAS parent existence, rename preserves hierarchy, guarded deletion blocks nonempty subcollection tree and retains media. Existing library filter/drop/assignment shows full path, direct membership counts and explicit direct filter semantics. Single collection membership remains; no physical R2 move, no new page or migration. Regression covers path, depth, delete guard, existing media assignment and browser path display.
