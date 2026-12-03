@@ -24,7 +24,8 @@ export async function draftRoute(req,e,{body,validateSchedule,one,run,audit,chan
   const p=await one(e,'SELECT id,media_id,platform,state,lease FROM posts WHERE id=?',d.id);
   if(!p||!['draft','scheduled','manual'].includes(p.state)||p.lease!==0||v.platforms.length!==1||v.platforms[0]!==p.platform||d.mediaId!==p.media_id)throw error('Post tidak bisa diedit.',409);
   if(p.platform==='youtube'&&await postAccount(e,p)!==target)throw error('Target akun post tidak boleh diubah. Buat post baru setelah pembatalan.',409);
-  const result=await run(e,"UPDATE posts SET title=?,caption=?,privacy=?,due=?,state=?,made_for_kids=?,updated=? WHERE id=? AND state=? AND lease=0 AND EXISTS(SELECT 1 FROM media WHERE id=? AND state='approved') AND (platform!='youtube' OR ?='draft' OR EXISTS(SELECT 1 FROM oauth WHERE key=?))",variants[p.platform].title,variants[p.platform].caption,v.privacy,v.due,next(p.platform),v.madeForKids?1:0,t,p.id,p.state,p.media_id,d.mode,accountTokenKey(target));
+  if(p.platform==='youtube'&&(await one(e,'SELECT value FROM settings WHERE key=?','studio:preupload:'+p.id))?.value==='1')throw error('Nonaktifkan pre-upload sebelum mengedit jadwal.',409);
+  const result=await run(e,"UPDATE posts SET title=?,caption=?,privacy=?,due=?,state=?,made_for_kids=?,updated=? WHERE id=? AND state=? AND lease=0 AND EXISTS(SELECT 1 FROM media WHERE id=? AND state='approved') AND NOT EXISTS(SELECT 1 FROM settings WHERE key='studio:preupload:'||posts.id AND value='1') AND (platform!='youtube' OR ?='draft' OR EXISTS(SELECT 1 FROM oauth WHERE key=?))",variants[p.platform].title,variants[p.platform].caption,v.privacy,v.due,next(p.platform),v.madeForKids?1:0,t,p.id,p.state,p.media_id,d.mode,accountTokenKey(target));
   if(!changed(result))throw error('Post berubah atau media tidak tersedia.',409);
   await audit(e,'post_edited',p.id);return {ok:true};
  }

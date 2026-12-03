@@ -1,4 +1,4 @@
-# PostForge Cloud / 0.4.2
+# PostForge Cloud / 0.4.3
 
 **Studio extension:** see [STUDIO-API.md](docs/STUDIO-API.md) for current capabilities, read-only API keys, worker heartbeat, YouTube statistics and known limitations. Automatic cleanup defaults OFF unless enabled by the owner. v0.3.0 adds bulk operations, draft-generating rules, drag-and-drop planner, optional AI Studio and YouTube Analytics, metadata backup/limited restore, dark theme, and an optional folder watcher. Legacy setup instructions below remain relevant.
 
@@ -95,3 +95,5 @@ Batch 02 adds the Command Center, grouped navigation, command palette, notificat
 Publishing safety slice 03A: see [development plan](docs/DEVELOPMENT-PLAN.md). Channel binding is single-account and persists across disconnect; no automatic account switching.
 
 Batch 03B: multi-account YouTube, channel selector and immutable post targets. Read rollback limitations in docs/STUDIO-API.md before deploying an older worker.
+
+Batch 03C: opt-in pre-upload, account pause and job history. Local pause does not cancel remote publication schedules. See docs/STUDIO-API.md.

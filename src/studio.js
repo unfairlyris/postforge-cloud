@@ -1,3 +1,4 @@
+import {publishingRoute} from './publishing.js';
 import {centerRoute} from './center.js';
 import {bulk,runRules,backup,restore} from './operations.js';
 // Owner-only workspace extensions. Small bounded records use the existing settings table.
@@ -16,9 +17,10 @@ export async function studio(req,e,x){
  const u=new URL(req.url),p=u.pathname,method=req.method;
  if(p==='/api/studio'&&method==='GET'){
   const [ideas,templates,metadata,rules,workers,keys,prefs,yt,counts,mediaCounts,account,accounts]=await Promise.all([...['idea','template','metadata','rule','worker','key'].map(k=>list(e,x,k)),get(e,x,prefix+'prefs'),get(e,x,prefix+'youtube'),x.all(e,"SELECT platform,state,COUNT(*) AS total FROM posts GROUP BY platform,state"),x.all(e,"SELECT state,COUNT(*) AS total FROM media GROUP BY state"),x.channelBinding(e),x.accountList(e)]);
-  return {ideas,templates,metadata,rules,workers,keys:keys.map(({id,label,created})=>({id,label,created})),prefs:prefs||{cleanup:false,timezone:'Asia/Jakarta',dailyTarget:3},youtube:yt,account,accounts,counts,mediaCounts,storage:!!e.MEDIA,aiConfigured:!!(e.OPENAI_API_KEY&&e.OPENAI_MODEL),analyticsConfigured:e.ENABLE_YOUTUBE_ANALYTICS==='1',version:'0.4.2'};
+  return {ideas,templates,metadata,rules,workers,keys:keys.map(({id,label,created})=>({id,label,created})),prefs:prefs||{cleanup:false,timezone:'Asia/Jakarta',dailyTarget:3},youtube:yt,account,accounts,counts,mediaCounts,storage:!!e.MEDIA,aiConfigured:!!(e.OPENAI_API_KEY&&e.OPENAI_MODEL),analyticsConfigured:e.ENABLE_YOUTUBE_ANALYTICS==='1',version:'0.4.3'};
  }
  if(['/api/studio/center','/api/studio/notifications','/api/studio/jobs'].includes(p))return centerRoute(req,e,x,u);
+ if(['/api/studio/account/pause','/api/studio/job/preupload','/api/studio/job/history'].includes(p))return publishingRoute(req,e,x,u);
  if(p==='/api/studio/account/verify'&&method==='POST'){const d=await x.body(req);const {account}=await x.accountAccess(e,d.accountId||'legacy',true);return account;}
  if(p==='/api/studio/ai'&&method==='POST'){
   const d=await x.body(req);if(d.confirm!==true)throw x.error('Konfirmasi pengiriman data ke AI wajib.');
