@@ -29,3 +29,6 @@ TikTok, Instagram, Facebook remain manual. No approved platform credentials are 
 Official YouTube Data API:
 https://developers.google.com/youtube/v3/docs/channels/list
 https://developers.google.com/youtube/v3/docs/videos/list
+
+## Composer and planner update
+Monthly/weekly planner and per-platform agenda filtering. Composer supports separate title and caption per selected platform; blank overrides use common metadata. Queue CSV exports loaded/filtered records only (not complete database). All platform metadata is still subject to adapter support and account permissions.

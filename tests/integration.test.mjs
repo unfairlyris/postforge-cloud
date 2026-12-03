@@ -65,3 +65,12 @@ test('studio records, machine key read scope and heartbeat authentication',async
  assert.equal((await call(e,'/api/studio',{method:'POST',data:{kind:'prefs',action:'save',timezone:'Asia/Jakarta',dailyTarget:3,cleanup:false}})).status,200);
  assert.equal(db.prepare("SELECT value FROM settings WHERE key='cleanup'").get().value,'0');
 });
+
+test('per-platform caption and title overrides',async()=>{
+ const {e,db}=setup();const media=(await (await upload(e)).json()).id;
+ await call(e,'/api/review',{method:'POST',data:{id:media,state:'approved'}});
+ const d={...schedule(media,['youtube','tiktok']),action:'save',mode:'draft',overrides:{youtube:{title:'YT title',caption:'YT caption'},tiktok:{title:'TT title',caption:'TT caption'}}};
+ assert.equal((await call(e,'/api/draft',{method:'POST',data:d})).status,200);
+ assert.equal(db.prepare("SELECT title FROM posts WHERE platform='youtube'").get().title,'YT title');
+ assert.equal(db.prepare("SELECT caption FROM posts WHERE platform='tiktok'").get().caption,'TT caption');
+});
