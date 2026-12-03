@@ -690,3 +690,45 @@ test('branching graph: true/false actions, cycle/unreachable rejection and immut
  assert.equal((await post('/validate',{workflow:{...w,graph:{...graph,entry:'missing'}}})).status,400);
  assert.equal((await call(e,path+'/validate',{method:'POST',auth:null,data:{workflow:w}})).status,401);
 });
+
+
+test('durable owner approval: migration gate, snapshot, dedup, reject, stale and atomic private draft',async()=>{
+ const {e,db}=setup(),now=Math.floor(Date.now()/1000),path='/api/studio/workflows';
+ for(const id of ['approval-a','approval-b','approval-c'])db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES(?,?,?,?,?,?)").run(id,id+'.mp4',100,'approved',now,'openshorts');
+ const w={name:'Approval workflow',trigger:'manual',enabled:true,requireApproval:true,nodes:[{id:'draft',kind:'draft',platform:'youtube',caption:'Review'}]};
+ const post=(suffix,data)=>call(e,path+suffix,{method:'POST',data});
+ const save=(workflow=w,revision=0)=>post('',{action:'save',id:'approval-workflow',revision,confirm:true,workflow});
+ const run=(mediaId,dryRun=false)=>post('/run',{id:'approval-workflow',mediaId,dryRun,confirm:true});
+ const action=(id,action)=>post('/approvals',{id,action,confirm:true});
+ assert.equal((await(await call(e,path)).json()).approvalReady,false);
+ assert.equal((await save()).status,503);
+ assert.equal((await call(e,path+'/approvals')).status,503);
+ db.exec(readFileSync(new URL('../migrations/0003_workflow_approvals.sql',import.meta.url),'utf8'));
+ assert.equal((await(await call(e,path)).json()).approvalReady,true);
+ assert.equal((await save({...w,trigger:'approved_scan'})).status,400);
+ assert.equal((await save()).status,200);
+ assert.equal((await call(e,path+'/approvals',{auth:null})).status,401);
+ assert.equal((await run('approval-a',true)).status,200);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM workflow_approvals').get().n,0);
+ const a=(await(await run('approval-a')).json()).approval;assert.equal(a.state,'pending');
+ assert.equal((await(await run('approval-a')).json()).approval.id,a.id);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,0);
+ assert.equal((await post('/approvals',{id:a.id,action:'approve',confirm:false})).status,400);
+ const approved=(await(await action(a.id,'approve')).json()).approval;assert.equal(approved.state,'approved');assert.equal(approved.result.created,1);assert.equal(approved.result.approvalId,a.id);
+ assert.equal((await(await action(a.id,'approve')).json()).approval.runId,approved.runId);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,1);
+ assert.equal(db.prepare('SELECT state FROM posts').get().state,'draft');assert.equal(db.prepare('SELECT privacy FROM posts').get().privacy,'private');
+ const b=(await(await run('approval-b')).json()).approval;
+ db.prepare("UPDATE media SET name='changed.mp4' WHERE id='approval-b'").run();
+ assert.equal((await action(b.id,'approve')).status,409);
+ assert.equal((await run('approval-b')).status,409);
+ assert.equal((await(await action(b.id,'reject')).json()).approval.state,'rejected');
+ assert.equal((await action(b.id,'approve')).status,409);
+ const c=(await(await run('approval-c')).json()).approval;
+ assert.equal((await save({...w,name:'Revision 2'},1)).status,200);
+ assert.equal((await action(c.id,'approve')).status,409);
+ assert.equal((await action(c.id,'reject')).status,200);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,1);
+ const list=await(await call(e,path+'/approvals')).json();assert.equal(list.total,3);assert.equal(list.pending,0);
+ assert.equal(list.rows.find(r=>r.id===a.id).result.created,1);
+});

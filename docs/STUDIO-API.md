@@ -136,3 +136,6 @@ No new HTTP endpoint or permission. Existing heartbeat transfer_review count is 
 
 
 0.7.11: POST /api/studio/workflows/validate accepts {workflow}, validates existing linear/branching schema and returns normalized {workflow} with enabled=false; no writes. UI export format {schema:1,workflow:{name,trigger,enabled:false,nodes,graph?}}; imported/duplicated workflows start unsaved with new IDs. CSV file parsing is client-side; existing import-preview endpoint and confirmed schedule path unchanged.
+
+
+0.7.12: GET /api/studio/workflows includes approvalReady. Optional requireApproval:true is manual-trigger-only and requires migration 0003. POST /api/studio/workflows/run with dryRun:false queues an approval instead of executing; returns {approval}. GET /api/studio/workflows/approvals lists latest 50 (pending first), total/pending; POST same route {id,action:'approve'|'reject',confirm:true}. Approval uses exact stored definition and media snapshot, creates at most one private draft and persists run result atomically; stale approval returns 409, missing schema 503. Replaying approved/rejected matching action returns prior result. No provider or external side effects. Max 30 pending, 200 total; retention cleanup remains future work.
