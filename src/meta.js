@@ -86,6 +86,27 @@ export async function metaRoute(req,e,x,u){
   const rows=await e.DB.batch([e.DB.prepare("UPDATE posts SET state='scheduled',updated=? WHERE "+guard+" AND "+providerActivationGuard()).bind(x.now(),d.id,platform,tokenKey(d.target)),e.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE changes()=1").bind(targetKey(d.id),d.target)]);
   if(!rows[0].meta?.changes||!rows[1].meta?.changes)throw x.error('Pilih job manual public yang belum diunggah.',409);return {ok:true};
  }
+ if(p==='/api/studio/meta/reconcile'&&method==='POST'){
+  const d=await x.body(req);if(typeof d.id!=='string'||!d.id||d.confirm!==true)throw x.error('Konfirmasi pemeriksaan status wajib.');
+  const post=await x.one(e,"SELECT * FROM posts WHERE id=? AND platform IN ('instagram','facebook') AND state='review' AND lease=0",d.id);
+  if(!post||!post.session)throw x.error('Job tidak memiliki sesi untuk rekonsiliasi.',409);
+  const s=await x.unseal(e,post.session),ig=post.platform==='instagram';
+  if(!s||!['verify','publish_intent'].includes(s.phase)||!numeric(s.id))throw x.error('Tidak ada bukti publikasi yang dapat diperiksa. Periksa platform.',409);
+  const {token,account}=await access(e,x,post),target=post.platform+':'+account.id;
+  const remoteId=ig?s.remoteId:(s.remoteId||s.id);
+  if(post.remote_id&&post.remote_id!==remoteId)throw x.error('Remote ID tidak cocok.',409);
+  // Read-only provider operation; do not repeat create, upload or publish.
+  const v=await call(e,x,safeId(ig?s.id:remoteId,x)+(ig?'?fields=status_code':'?fields=status'),token);
+  const status=String(ig?v.status_code:v.status?.publishing_phase?.publish_status||'unknown').slice(0,50);
+  const done=ig?status==='PUBLISHED':status==='published';
+  if(!done||!numeric(remoteId))return {verified:false,status,reason:done?'remote_id_missing':'not_published'};
+  const guard="id=? AND state='review' AND lease=0 AND session=? AND (remote_id IS NULL OR remote_id=?) AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?) AND NOT EXISTS(SELECT 1 FROM posts q WHERE q.platform=posts.platform AND q.remote_id=? AND q.id!=posts.id)";
+  const args=[post.id,post.session,remoteId,targetKey(post.id),target,remoteId];
+  const evidence={at:x.now(),remoteId,accountId:account.id,state:'published',reconciled:true};
+  const rows=await e.DB.batch([e.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE EXISTS(SELECT 1 FROM posts WHERE "+guard+") ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind('studio:remote:'+post.id,JSON.stringify(evidence),...args),e.DB.prepare("UPDATE posts SET state='published',remote_id=?,error=NULL,next_try=0,updated=? WHERE "+guard+" AND changes()=1").bind(remoteId,x.now(),...args)]);
+  if(!rows[0].meta?.changes||!rows[1].meta?.changes)throw x.error('Job atau identitas remote berubah.',409);
+  await x.audit(e,'meta_reconciled',post.id);return {verified:true,status,remoteId};
+ }
  throw x.error('Not found.',404);
 }
 async function access(e,x,p){

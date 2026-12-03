@@ -166,3 +166,6 @@ Agent retry and diagnostics hardening: jitter and bounded Retry-After, redacted 
 
 
 06J.3 (0.7.24): optional additive migration 0005 adds archive markers for terminal workflow jobs/approvals. Original records and deterministic IDs retained (replay/cancellation protection intact), archive frees live 200-record capacity, archive limited to 2000 per kind; no automatic deletion. Active records cannot archive; archived failures cannot retry. Existing record dialogs add archive view/pagination/export and explicit archive actions. Without migration legacy capacity behavior remains. Production migration not applied.
+
+
+03R.5 (0.7.25): explicit Meta read-only reconciliation for review jobs with sealed publish/verify session and verified target identity. Existing status endpoint checked; only known matching remote ID and confirmed published state can atomically record evidence and settle job. Ambiguous Instagram publish without media ID stays in review even if container published. No upload/publish retry, remote deletion, or provider write. Existing post detail exposes action. Mock integration verifies no duplicate provider calls. Live acceptance pending.

@@ -225,7 +225,19 @@ test('Meta OAuth, explicit public opt-in, private R2 upload, verification and am
   const before=finishes,transfer=uploadsMeta;
   for(let i=0;i<7;i++){db.exec('UPDATE posts SET next_try=0');await tick(e)}
   const result=db.prepare('SELECT * FROM posts').get();assert.equal(result.state,failPublish?'review':'published');assert.equal(finishes,before+1);assert.equal(uploadsMeta,transfer+1);
-  if(failPublish)assert.equal((await call(e,'/api/post/action',{method:'POST',data:{id:p.id,action:'retry',confirm:true}})).status,409);
+  const check=confirm=>call(e,'/api/studio/meta/reconcile',{method:'POST',data:{id:p.id,confirm}});
+  if(failPublish){
+   assert.equal((await call(e,'/api/post/action',{method:'POST',data:{id:p.id,action:'retry',confirm:true}})).status,409);
+   assert.equal((await check(false)).status,400);
+   const pending=await(await check(true)).json();assert.equal(pending.verified,false);
+   igPublished=true;const ambiguous=await(await check(true)).json();assert.equal(ambiguous.reason,'remote_id_missing');assert.equal(db.prepare('SELECT state FROM posts WHERE id=?').get(p.id).state,'review');
+  }else{
+   db.prepare("UPDATE posts SET state='review' WHERE id=?").run(p.id);
+   const v=await(await check(true)).json();assert.equal(v.verified,true);assert.equal(v.remoteId,platform==='instagram'?'890':'991');
+   assert.equal(db.prepare('SELECT state FROM posts WHERE id=?').get(p.id).state,'published');
+   assert.equal(JSON.parse(db.prepare('SELECT value FROM settings WHERE key=?').get('studio:remote:'+p.id).value).reconciled,true);
+  }
+  assert.equal(finishes,before+1);assert.equal(uploadsMeta,transfer+1);
  }
  }finally{globalThis.fetch=previous}
 });

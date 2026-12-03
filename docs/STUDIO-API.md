@@ -175,3 +175,6 @@ No new HTTP endpoint or permission. Existing heartbeat transfer_review count is 
 
 
 0.7.24: migration 0005 enables POST jobs/approvals {id,action:'archive',confirm:true} for terminal records only. Archive marker does not delete or mutate original result. GET view=live|archive (live default) returns archiveReady, archived, archivedTotal, capacity (200 live, 2000 archive), pagination offset increments of 50. Archived jobs cannot retry; replay remains idempotent. No automatic purge.
+
+
+0.7.25: POST /api/studio/meta/reconcile {id,confirm:true} checks existing review job/session and pinned account via provider GET. Returns {verified:true,status,remoteId} only after confirmed publication and atomic evidence, or {verified:false,status,reason} for pending/unknown remote ID. No upload or publish calls; unknown Instagram media ID stays review. Owner only.
