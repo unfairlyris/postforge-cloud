@@ -19,6 +19,7 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
    else if(p==='/api/studio')data={counts:[{platform:'youtube',state:'review',total:5}],mediaCounts:[{state:'approved',total:1}],version:'0.4.5',tiktok:{configured:true,pullReady:true,accounts:[{id:'TT_A',title:'TikTok Test',connected:true,expiresAt:now+86400}]},meta:{configured:true,accounts:[{target:'instagram:456',platform:'instagram',id:'456',title:'IG Test',connected:true,verifiedAt:now}]}};
    else if(p==='/api/studio/center')data={at:now,counts:[{platform:'youtube',state:'review',total:5}],media:[{state:'approved',total:1}],upcoming:[],failures:[post],upcoming24:0,upcoming7:0,completed24:0,dailyTarget:3,workers:[],storage:{enabled:true,used:100,limit:1000},connected:false,paused:true,notifications:[{...notification,read}],unread:read?0:1};
    else if(p==='/api/studio/meta/candidates')data={pages:[{id:'123',name:'Page Test',igId:'456',igName:'IG Test'}]};
+   else if(p==='/api/studio/publishing-monitor')data={at:now,rows:[{account:'youtube:legacy',platform:'youtube',started:1,requests:3,limit:2}],limits:{'youtube:legacy':2},errors:[],history:[]};
    else if(p==='/api/studio/jobs'){jobs.push(u.searchParams.get('status'));data={page:0,total:1,rows:[post]}}
    else if(p==='/api/studio/notifications'){read=route.request().postDataJSON().read;data={ok:true}}
    else if(p.startsWith('/api/media/'))return route.fulfill({status:404,body:''});
@@ -46,6 +47,7 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  await page.locator('.sidebar [data-go=queue]').click();await page.locator('[data-post="p2"]').first().click();await page.locator('[data-ext=meta-enable]').click();await page.getByRole('button',{name:'IG Test',exact:true}).waitFor();await page.locator('dialog [data-close]').first().click();
  await page.locator('.sidebar [data-go=settings]').click();await page.getByRole('heading',{name:'TikTok Inbox accounts',exact:true}).waitFor();
  await page.locator('.sidebar [data-go=queue]').click();await page.locator('[data-post="p3"]').first().click();await page.locator('[data-ext=tt-enable]').click();await page.getByRole('button',{name:'TikTok Test',exact:true}).waitFor();await page.locator('dialog [data-close]').first().click();
+ await page.locator('.sidebar [data-go=health]').click();await page.getByRole('heading',{name:'Publishing monitor',exact:true}).waitFor();await page.locator('[data-ext=monitor-limit]').first().click();await page.locator('#monitorlimitform input[name=limit]').fill('4');await page.getByRole('button',{name:'Simpan batas',exact:true}).click();await page.locator('dialog[open]').waitFor({state:'hidden'});
  await page.setViewportSize({width:390,height:844});await page.locator('.sidebar [data-go=dashboard]').click();await page.getByRole('heading',{name:'Command Center',exact:true}).waitFor();assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2),'mobile dashboard overflow');
  assert.deepEqual(errors,[]);
  }finally{await browser.close()}

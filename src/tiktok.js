@@ -11,12 +11,12 @@ const callback=e=>e.APP_ORIGIN+'/api/studio/tiktok/callback';
 async function provider(e,x,path,token,data){
  const opts={redirect:'error',headers:{Authorization:'Bearer '+token}};
  if(data){opts.method='POST';opts.headers['Content-Type']='application/json';opts.body=JSON.stringify(data)}
- const r=await fetch(apiRoot+path,opts);let v;try{v=await r.json()}catch{}
+ const r=await (e.PF_FETCH||fetch)(apiRoot+path,opts);let v;try{v=await r.json()}catch{}
  if(!r.ok||v?.error?.code!=='ok'||!v.data)throw x.error('TikTok API menolak permintaan ('+r.status+'). Periksa izin, kuota dan status akun.',502);
  return v.data;
 }
 async function exchange(e,x,params){
- const r=await fetch(apiRoot+'/v2/oauth/token/',{method:'POST',redirect:'error',body:new URLSearchParams({client_key:e.TIKTOK_CLIENT_KEY,client_secret:e.TIKTOK_CLIENT_SECRET,...params})});
+ const r=await (e.PF_FETCH||fetch)(apiRoot+'/v2/oauth/token/',{method:'POST',redirect:'error',body:new URLSearchParams({client_key:e.TIKTOK_CLIENT_KEY,client_secret:e.TIKTOK_CLIENT_SECRET,...params})});
  let v;try{v=await r.json()}catch{}
  const scopes=String(v?.scope||'').split(',');
  if(!r.ok||v?.error||!goodId(v?.open_id)||typeof v.access_token!=='string'||!v.access_token||!Number.isFinite(v.expires_in)||v.expires_in<=60||!scopes.includes('video.upload')||!scopes.includes('user.info.basic'))throw x.error('TikTok OAuth gagal atau scope tidak lengkap.',409);
@@ -27,17 +27,32 @@ async function identity(e,x,token,expected){
  if(v.user?.open_id!==expected)throw x.error('Identitas akun TikTok tidak cocok.',409);
  return {id:expected,title:String(v.user.display_name||expected).slice(0,150),verifiedAt:x.now()};
 }
+function tokenRecord(v,t){return {id:v.open_id,token:v.access_token,exp:t+Math.min(v.expires_in,86400),refresh:typeof v.refresh_token==='string'?v.refresh_token:null,refreshExp:Number.isFinite(v.refresh_expires_in)&&v.refresh_expires_in>0?t+v.refresh_expires_in:0};}
 async function access(e,x,a){
  if(!configured(e)||!goodId(a))throw x.error('TikTok belum dikonfigurasi atau akun invalid.',409);
  const row=await x.one(e,'SELECT value FROM oauth WHERE key=?',tk(a));if(!row)throw x.error('Akun TikTok terputus.',409);
- const saved=await x.unseal(e,row.value);
- if(saved.id!==a||saved.exp<=x.now()+30||typeof saved.token!=='string')throw x.error('Token TikTok kedaluwarsa. Login ulang akun yang sama.',409);
- return saved.token;
+ const saved=await x.unseal(e,row.value);if(saved.id!==a||typeof saved.token!=='string')throw x.error('Identitas token tidak cocok.',409);
+ if(saved.exp>x.now()+120)return saved.token;
+ if(!saved.refresh||saved.refreshExp<=x.now()+60)throw x.error('Token TikTok kedaluwarsa. Login ulang akun yang sama.',409);
+ const lockKey='studio:tt-refresh-lock:'+a,lock=x.random(),t=x.now();
+ const lockValue=JSON.stringify({id:lock,exp:t+120});
+ const acquired=await x.run(e,"INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE json_extract(settings.value,'$.exp')<=?",lockKey,lockValue,t);
+ if(!acquired.meta?.changes)throw x.error('Refresh token sedang berlangsung. Coba kembali.',409);
+ try{
+  const latest=await x.one(e,'SELECT value FROM oauth WHERE key=?',tk(a));if(latest?.value!==row.value)throw x.error('Koneksi berubah. Coba kembali.',409);
+  const v=await exchange(e,x,{grant_type:'refresh_token',refresh_token:saved.refresh});
+  if(v.open_id!==a)throw x.error('Identitas refresh token tidak cocok.',409);
+  const fresh=tokenRecord(v,x.now());if(!fresh.refresh||!fresh.refreshExp)throw x.error('Refresh token baru tidak tersedia. Login ulang.',409);
+  const account=parse(await get(e,x,ak(a)));if(!account||account.id!==a)throw x.error('Identitas akun tidak ditemukan.',409);
+  const result=await e.DB.batch([e.DB.prepare("UPDATE oauth SET value=? WHERE key=? AND value=? AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)").bind(await x.seal(e,fresh),tk(a),row.value,lockKey,lockValue),e.DB.prepare("UPDATE settings SET value=? WHERE key=? AND changes()=1").bind(JSON.stringify({...account,expiresAt:fresh.exp,refreshExpiresAt:fresh.refreshExp}),ak(a))]);
+  if(!result[0].meta?.changes)throw x.error('Koneksi berubah saat refresh; login ulang bila diperlukan.',409);
+  return fresh.token;
+ }finally{await x.run(e,'DELETE FROM settings WHERE key=? AND value=?',lockKey,lockValue)}
 }
 export async function tiktokSnapshot(e,x){
  const [rows,keys]=await Promise.all([x.all(e,"SELECT key,value FROM settings WHERE key LIKE 'studio:tt-account:%' ORDER BY key LIMIT 30"),x.all(e,"SELECT key FROM oauth WHERE key LIKE 'tiktok:%'")]);
  const connected=new Set(keys.map(k=>k.key));
- return {configured:configured(e),pullReady:pullReady(e),accounts:rows.flatMap(row=>{const v=parse(row.value);return v&&goodId(v.id)?[{id:v.id,title:v.title,verifiedAt:v.verifiedAt,expiresAt:v.expiresAt,connected:connected.has(tk(v.id))&&v.expiresAt>x.now()}]:[]})};
+ return {configured:configured(e),pullReady:pullReady(e),accounts:rows.flatMap(row=>{const v=parse(row.value);return v&&goodId(v.id)?[{id:v.id,title:v.title,verifiedAt:v.verifiedAt,expiresAt:v.expiresAt,refreshExpiresAt:v.refreshExpiresAt||null,connected:connected.has(tk(v.id))&&(v.expiresAt>x.now()||v.refreshExpiresAt>x.now()),refreshAvailable:connected.has(tk(v.id))&&v.refreshExpiresAt>x.now()}]:[]})};
 }
 export async function tiktokRoute(req,e,x,u){
  const p=u.pathname,method=req.method;
@@ -56,11 +71,11 @@ export async function tiktokRoute(req,e,x,u){
   if(s.target&&s.target!==v.open_id)throw x.error('Reconnect menggunakan akun berbeda.',409);
   const a=await identity(e,x,v.access_token,v.open_id);const old=await get(e,x,ak(a.id));
   if(!old&&(await x.one(e,"SELECT COUNT(*) AS n FROM settings WHERE key LIKE 'studio:tt-account:%'")).n>=30)throw x.error('Batas akun TikTok tercapai.',409);
-  a.expiresAt=x.now()+Math.min(v.expires_in,86400);
-  // Reauthorization is explicit; no refresh token retained or automatic refresh in this version.
-  await e.DB.batch([e.DB.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').bind(ak(a.id),JSON.stringify(a)),e.DB.prepare('INSERT INTO oauth(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').bind(tk(a.id),await x.seal(e,{id:a.id,token:v.access_token,exp:a.expiresAt}))]);
+  const saved=tokenRecord(v,x.now());a.expiresAt=saved.exp;a.refreshExpiresAt=saved.refreshExp;
+  await e.DB.batch([e.DB.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').bind(ak(a.id),JSON.stringify(a)),e.DB.prepare('INSERT INTO oauth(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').bind(tk(a.id),await x.seal(e,saved))]);
   return {redirect:e.APP_ORIGIN+'/#settings'};
  }
+ if(p==='/api/studio/tiktok/verify'&&method==='POST'){const d=await x.body(req),token=await access(e,x,d.accountId);return identity(e,x,token,d.accountId);}
  if(p==='/api/studio/tiktok/disconnect'&&method==='POST'){
   const d=await x.body(req);if(!goodId(d.accountId)||d.confirm!==true)throw x.error('Konfirmasi wajib.');
   const res=await x.run(e,"DELETE FROM oauth WHERE key=? AND NOT EXISTS(SELECT 1 FROM posts WHERE platform='tiktok' AND state IN ('scheduled','uploading','processing','review') AND EXISTS(SELECT 1 FROM settings WHERE key='studio:tt-target:'||posts.id AND value=?))",tk(d.accountId),d.accountId);

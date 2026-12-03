@@ -16,7 +16,7 @@ async function call(e,x,path,token,params=null){
  if(!configured(e))throw x.error('Meta belum dikonfigurasi.',503);
  const u=new URL(graph(e,path)),opts={headers:{Authorization:'Bearer '+token},redirect:'error'};
  if(params){opts.method='POST';opts.body=new URLSearchParams(params)}
- return response(await fetch(u,opts),x);
+ return response(await (e.PF_FETCH||fetch)(u,opts),x);
 }
 async function pageIdentity(e,x,token){
  const p=await call(e,x,'me?fields=id,name,instagram_business_account{id,username}',token);
@@ -45,10 +45,10 @@ export async function metaRoute(req,e,x,u){
   const consumed=await x.run(e,"DELETE FROM settings WHERE key='studio:meta-oauth-state' AND value=?",raw);if(!consumed.meta?.changes)throw x.error('OAuth state consumed.',403);
   const tokenUrl=new URL(graph(e,'oauth/access_token'));
   tokenUrl.search=new URLSearchParams({client_id:e.META_APP_ID,client_secret:e.META_APP_SECRET,redirect_uri:e.APP_ORIGIN+'/api/studio/meta/callback',code});
-  const t=await response(await fetch(tokenUrl,{redirect:'error'}),x);
+  const t=await response(await (e.PF_FETCH||fetch)(tokenUrl,{redirect:'error'}),x);
   if(typeof t.access_token!=='string')throw x.error('Meta token tidak tersedia.',502);
   const long=new URL(graph(e,'oauth/access_token'));long.search=new URLSearchParams({grant_type:'fb_exchange_token',client_id:e.META_APP_ID,client_secret:e.META_APP_SECRET,fb_exchange_token:t.access_token});
-  const l=await response(await fetch(long,{redirect:'error'}),x);
+  const l=await response(await (e.PF_FETCH||fetch)(long,{redirect:'error'}),x);
   if(typeof l.access_token!=='string')throw x.error('Meta long-lived token tidak tersedia.',502);
   const list=await call(e,x,'me/accounts?fields=id,name,access_token,instagram_business_account{id,username}&limit=25',l.access_token);
   const pages=(Array.isArray(list.data)?list.data:[]).filter(v=>numeric(v.id)&&typeof v.access_token==='string').slice(0,25).map(v=>({id:v.id,name:String(v.name||v.id).slice(0,150),token:v.access_token,igId:numeric(v.instagram_business_account?.id)?v.instagram_business_account.id:null,igName:String(v.instagram_business_account?.username||'').slice(0,150)}));
@@ -115,7 +115,7 @@ export async function metaJob(e,x,p){
  if(s.phase==='upload'){
   const uri=uploadUrl(s.uri,x),object=await e.MEDIA.get(m.id);if(!object)throw x.error('Media tidak tersedia.',409);
   await save({...s,phase:'upload_intent'});
-  const v=await response(await fetch(uri,{method:'POST',headers:{Authorization:'OAuth '+token,offset:'0',file_size:String(m.size),'content-type':'application/octet-stream'},body:object.body,redirect:'error'}),x);
+  const v=await response(await (e.PF_FETCH||fetch)(uri,{method:'POST',headers:{Authorization:'OAuth '+token,offset:'0',file_size:String(m.size),'content-type':'application/octet-stream'},body:object.body,redirect:'error'}),x);
   if(v.success!==true)throw x.error('Meta upload tidak terkonfirmasi.',502);
   await save({...s,phase:ig?'poll':'finish'},'processing',m.size);return;
  }

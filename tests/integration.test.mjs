@@ -259,3 +259,44 @@ test('TikTok Inbox OAuth, capability-only download, inbox vs published, and ambi
  assert.equal((await call(e,cap,{auth:null})).status,404);await tick(e);assert.equal(inits,2);
  }finally{globalThis.fetch=previous}
 });
+
+test('publishing monitor: WIB local limit guards new starts, does not block existing processing',async()=>{
+ const {e,db}=setup();const login=await call(e,'/api/oauth/start',{method:'POST',data:{}});const st=new URL((await login.json()).url).searchParams.get('state');assert.equal((await call(e,'/api/oauth/callback?code=mock&state='+st)).status,303);
+ const make=async()=>{const m=await(await upload(e)).json();await call(e,'/api/review',{method:'POST',data:{id:m.id,state:'approved'}});assert.equal((await call(e,'/api/schedule',{method:'POST',data:schedule(m.id,['youtube'])})).status,200);return db.prepare('SELECT * FROM posts WHERE media_id=?').get(m.id)};
+ const p=await make(),q=await make();db.prepare('UPDATE posts SET due=due-10 WHERE id=?').run(p.id);
+ assert.equal((await call(e,'/api/studio/publishing-monitor',{auth:null})).status,401);
+ const cap={account:'youtube:legacy',limit:1};assert.equal((await call(e,'/api/studio/publishing-limit',{method:'POST',headers:{origin:'https://evil.example'},data:cap})).status,403);
+ assert.equal((await call(e,'/api/studio/publishing-limit',{method:'POST',data:{...cap,limit:-1}})).status,400);
+ assert.equal((await call(e,'/api/studio/publishing-limit',{method:'POST',data:{...cap,account:'youtube:unknown'}})).status,404);
+ assert.equal((await call(e,'/api/studio/publishing-limit',{method:'POST',data:cap})).status,200);
+ await call(e,'/api/scheduler',{method:'POST',data:{paused:false}});
+ const prior=uploads;await tick(e);assert.equal(uploads,prior+1);
+ db.exec('UPDATE posts SET next_try=0');await tick(e);assert.equal(db.prepare('SELECT state FROM posts WHERE id=?').get(p.id).state,'published');
+ await tick(e);assert.equal(db.prepare('SELECT state FROM posts WHERE id=?').get(q.id).state,'scheduled');assert.equal(uploads,prior+1);
+ const m=await(await call(e,'/api/studio/publishing-monitor')).json(),a=m.rows.find(a=>a.account==='youtube:legacy');
+ assert.equal(a.started,1);assert.equal(a.limit,1);assert.equal(a.verified,1);assert.ok(a.requests>=5);assert.equal(m.dayEnd-m.dayStart,86400);assert.equal((m.dayStart+25200)%86400,0);
+ assert.ok(m.history.some(h=>h.action.startsWith('job_api_attempts:')));assert.ok(!JSON.stringify(m).includes('refresh'));
+ assert.equal((await call(e,'/api/studio/publishing-limit',{method:'POST',data:{...cap,limit:0}})).status,200);
+ await tick(e);assert.equal(uploads,prior+2);
+});
+test('TikTok refresh token rotates only for the same account and legacy credentials remain safe',async()=>{
+ const previous=globalThis.fetch,{e,db}=setup();let refreshes=0,wrongId=true;
+ Object.assign(e,{TIKTOK_CLIENT_KEY:'mock',TIKTOK_CLIENT_SECRET:'secret',TIKTOK_VERIFIED_MEDIA_ORIGIN:origin});
+ globalThis.fetch=async(url,opts={})=>{const u=new URL(String(url));if(u.hostname!=='open.tiktokapis.com')return previous(url,opts);
+ if(u.pathname==='/v2/oauth/token/'){
+  if(opts.body.get('grant_type')==='refresh_token'){refreshes++;assert.equal(opts.body.get('refresh_token'),'refresh-old');return js({open_id:wrongId?'TT_OTHER':'TT_A',access_token:'new-access',refresh_token:'refresh-new',expires_in:86400,refresh_expires_in:3600,scope:'user.info.basic,video.upload'})}
+  return js({open_id:'TT_A',access_token:'old-access',refresh_token:'refresh-old',expires_in:61,refresh_expires_in:3600,scope:'user.info.basic,video.upload'});
+ }
+ if(u.pathname==='/v2/user/info/')return js({data:{user:{open_id:'TT_A',display_name:'TikTok A'}},error:{code:'ok'}});
+ throw Error('Unexpected endpoint');};
+ try{
+ const login=await call(e,'/api/studio/tiktok/start',{method:'POST',data:{}});const st=new URL((await login.json()).url).searchParams.get('state');assert.equal((await call(e,'/api/studio/tiktok/callback?code=x&state='+st)).status,303);
+ const old=db.prepare("SELECT value FROM oauth WHERE key='tiktok:TT_A'").get().value;
+ const verify=()=>call(e,'/api/studio/tiktok/verify',{method:'POST',data:{accountId:'TT_A'}});
+ assert.equal((await verify()).status,409);assert.equal(db.prepare("SELECT value FROM oauth WHERE key='tiktok:TT_A'").get().value,old);
+ wrongId=false;assert.equal((await verify()).status,200);assert.equal(refreshes,2);
+ const fresh=db.prepare("SELECT value FROM oauth WHERE key='tiktok:TT_A'").get().value;assert.notEqual(fresh,old);assert.ok(!fresh.includes('refresh-new'));assert.equal((await verify()).status,200);assert.equal(refreshes,2);
+ const snap=await(await call(e,'/api/studio/tiktok')).json();assert.equal(snap.accounts[0].refreshAvailable,true);assert.ok(!JSON.stringify(snap).includes('refresh-new'));
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM settings WHERE key LIKE 'studio:tt-refresh-lock:%'").get().n,0);
+ }finally{globalThis.fetch=previous}
+});
