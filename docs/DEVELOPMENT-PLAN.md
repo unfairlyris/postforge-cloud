@@ -95,3 +95,7 @@ Acceptance: recovery drill with staging data; no creds in backups; successful CI
 
 ## Constraints
 External API review, platform account eligibility, Cloudflare resources and user credentials cannot be manufactured by code. Use manual queues and clear disabled/unconfigured states rather than fake working integrations. No automatically enabled paid services. Treat plan as a living backlog; do not claim later batches implemented merely because documented.
+
+
+### Carry-over 06G.1 (0.7.2)
+Agent retry and diagnostics hardening: jitter and bounded Retry-After, redacted persistent error categories, pause without consuming attempts, explicit review for integrity/receipt failures, configured folder scope recheck, truthful capability status, and transfer review count in existing agent card. No duplicate agent page/control or upload path. Added Python regressions and browser assertion. Windows CI job added; live host/R2, sidecars, fairness, progress and remaining 06C–06F graph/engine acceptance remain pending. CI results must be checked for this SHA.

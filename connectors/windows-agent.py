@@ -4,6 +4,8 @@ Opt-in scoped ingest; no publication or source modification. Python 3.8+.
 """
 import argparse
 import hashlib
+import random
+from email.utils import parsedate_to_datetime
 import uuid
 import json
 import os
@@ -19,7 +21,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.7.1"
+VERSION = "0.7.2"
 STATES = ("stabilizing", "ready", "blocked_storage", "oversize", "needs_review", "missing", "paused")
 LIMIT = 1000
 
@@ -115,6 +117,7 @@ def connect(path):
         state TEXT NOT NULL,metadata TEXT,updated REAL)""")
     db.execute("CREATE TABLE IF NOT EXISTS control(key TEXT PRIMARY KEY,value TEXT)")
     db.execute("""CREATE TABLE IF NOT EXISTS transfers(path TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, state TEXT, attempts INTEGER, next_try REAL, lease REAL, owner TEXT, remote_id TEXT, offset INTEGER)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS transfer_errors(path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, category TEXT NOT NULL)""")
     db.commit()
     return db
 
@@ -207,6 +210,25 @@ def counts(db):
     return result
 
 
+def transfer_errors(db):
+    return dict(db.execute("""SELECT e.category,COUNT(*) FROM transfer_errors e
+        JOIN transfers t ON t.path=e.path AND t.size=e.size AND t.mtime=e.mtime
+        JOIN inventory i ON i.path=t.path AND i.size=t.size AND i.mtime=t.mtime
+        WHERE t.state IN ('review','retrying') AND i.state!='missing' GROUP BY e.category"""))
+
+
+def retry_delay(attempts, now, headers=None):
+    delay = min(3600, 30 * 2 ** min(attempts, 7) + random.uniform(0, 15))
+    if headers:
+        value = headers.get("Retry-After", "")
+        try:
+            wait = int(value) if value.isdecimal() else parsedate_to_datetime(value).timestamp() - now
+            delay = max(delay, min(86400, max(0, wait)))
+        except (TypeError, ValueError, OverflowError, AttributeError):
+            pass
+    return delay
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
@@ -214,7 +236,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def report(cfg, db, token):
     c = counts(db)
-    state = "paused" if paused(db) else "blocked_storage" if c["blocked_storage"] else "degraded" if c["needs_review"] else "ready" if c["ready"] else "scanning"
+    state = "paused" if paused(db) else "blocked_storage" if c["blocked_storage"] else "degraded" if c["needs_review"] or c["transfer_review"] else "ready" if c["ready"] else "scanning"
     body = json.dumps({"id": cfg["id"], "version": VERSION, "state": state,
                        "counts": c, "ffprobe": bool(shutil.which("ffprobe"))}).encode()
     req = urllib.request.Request(cfg["origin"] + "/api/v1/agent/heartbeat", data=body,
@@ -264,7 +286,8 @@ def transfer_one(db, cfg, token, clock=time.time, send=ingest_request):
         raise
     path=pathlib.Path(name)
     def verify():
-        if unsafe(path) or any(unsafe(p) for p in path.parents):
+        in_scope = any((root in path.parents if recursive else path.parent == root) for root, recursive in cfg["roots"])
+        if not in_scope or unsafe(path) or any(unsafe(p) for p in path.parents):
             raise ValueError("unsafe path")
         st=path.stat()
         if (st.st_size,st.st_mtime_ns)!=(size,mtime):
@@ -274,8 +297,13 @@ def transfer_one(db, cfg, token, clock=time.time, send=ingest_request):
         db.commit()
         if result.rowcount!=1:
             raise ValueError("lease lost")
-    def finish(state,delay=0):
-        db.execute("UPDATE transfers SET state=?,attempts=?,next_try=?,lease=0 WHERE path=? AND owner=?",(state,attempts+1,clock()+delay,name,owner))
+    def finish(state,delay=0,category=None,consume=True):
+        result=db.execute("UPDATE transfers SET state=?,attempts=?,next_try=?,lease=0 WHERE path=? AND owner=?",(state,attempts+int(consume),clock()+delay,name,owner))
+        if result.rowcount==1:
+            if category:
+                db.execute("INSERT OR REPLACE INTO transfer_errors VALUES(?,?,?,?)",(name,size,mtime,category))
+            else:
+                db.execute("DELETE FROM transfer_errors WHERE path=?",(name,))
         db.commit()
     try:
         verify()
@@ -297,7 +325,7 @@ def transfer_one(db, cfg, token, clock=time.time, send=ingest_request):
         with path.open("rb") as f:
             while offset<size:
                 if paused(db):
-                    finish("retrying",0)
+                    finish("retrying",0,consume=False)
                     return False
                 verify()
                 f.seek(offset)
@@ -317,10 +345,16 @@ def transfer_one(db, cfg, token, clock=time.time, send=ingest_request):
         finish("transferred")
         return True
     except urllib.error.HTTPError as err:
-        # Auth/validation/expired-session conflicts require an owner review after bounded retries.
-        finish("review" if attempts>=4 or err.code in (400,401,403,404,413) else "retrying",min(3600,30*2**min(attempts,7)))
-    except (OSError, ValueError, KeyError, TypeError):
-        finish("review" if attempts>=4 else "retrying",min(3600,30*2**min(attempts,7)))
+        category = ("auth" if err.code in (401,403) else "invalid" if err.code in (400,404,413)
+                    else "rate_limit" if err.code==429 else "conflict" if err.code==409
+                    else "unavailable" if err.code==503 else "network")
+        finish("review" if attempts>=4 or category in ("auth","invalid") else "retrying",
+               retry_delay(attempts,clock(),err.headers),category)
+    except (ValueError, KeyError, TypeError, IndexError):
+        # Invalid local file or ambiguous receipt must be inspected rather than blindly retried.
+        finish("review",category="integrity_or_receipt")
+    except OSError:
+        finish("review" if attempts>=4 else "retrying",retry_delay(attempts,clock()),"network_or_io")
     return False
 
 
@@ -409,8 +443,11 @@ def main(argv=None):
             if args.command == "retry":
                 db.execute("UPDATE inventory SET metadata=NULL,state='stabilizing',first_seen=? WHERE state='needs_review'", (time.time(),))
                 db.execute("UPDATE transfers SET state='retrying',attempts=0,next_try=0 WHERE state IN ('review','retrying') AND lease<=?", (time.time(),))
+                db.execute("DELETE FROM transfer_errors WHERE path IN (SELECT path FROM transfers WHERE state='retrying' AND attempts=0 AND next_try=0)")
                 db.commit()
-            print(json.dumps({"version": VERSION, "paused": paused(db), "counts": counts(db), "upload_supported": False}))
+            print(json.dumps({"version": VERSION, "paused": paused(db), "counts": counts(db),
+                              "transfer_errors": transfer_errors(db), "upload_supported": True,
+                              "upload_configured": cfg.get("upload", False)}))
         finally:
             db.close()
         return 0

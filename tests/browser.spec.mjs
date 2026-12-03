@@ -21,7 +21,7 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
    else if(p==='/api/studio/workflows'){if(route.request().method()==='POST'){const d=route.request().postDataJSON();flows=[{id:d.id,...d.workflow,revision:d.revision+1}];data=flows[0]}else data={rows:flows}}
    else if(p==='/api/studio/workflows/run'){const d=route.request().postDataJSON();data={dryRun:d.dryRun,created:0,results:[{name:'Clip fixture',status:'would_create',steps:[]}]}}
    else if(p==='/api/studio/workflows/history')data={rows:[]};
-   else if(p==='/api/studio/agents'){if(route.request().method()==='POST'){const d=route.request().postDataJSON();agentRows=[{id:d.id,label:d.label,revoked:false,report:null}];data={id:d.id,token:'pfa_mock_secret',scope:'worker:heartbeat'}}else data={rows:agentRows,storageEnabled:false}}
+   else if(p==='/api/studio/agents'){if(route.request().method()==='POST'){const d=route.request().postDataJSON();agentRows=[{id:d.id,label:d.label,revoked:false,report:{at:now,state:'degraded',version:'0.7.2',ffprobe:true,counts:{transfer_review:2}}}];data={id:d.id,token:'pfa_mock_secret',scope:'worker:heartbeat'}}else data={rows:agentRows,storageEnabled:false}}
    else if(p==='/api/studio/center')data={at:now,counts:[{platform:'youtube',state:'review',total:5}],media:[{state:'approved',total:1}],upcoming:[],failures:[post],upcoming24:0,upcoming7:0,completed24:0,dailyTarget:3,workers:[],storage:{enabled:true,used:100,limit:1000},connected:false,paused:true,notifications:[{...notification,read}],unread:read?0:1};
    else if(p==='/api/studio/uploads/start'){const d=route.request().postDataJSON(),id='upload-'+transfers.size;transfers.set(id,{id,size:d.size,offset:0,state:'uploading'});data=transfers.get(id)}
    else if(p==='/api/studio/uploads/part'){const id=u.searchParams.get('id'),v=transfers.get(id);v.offset=route.request().postDataBuffer().length;data=v}
@@ -288,6 +288,8 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  assert.equal(await page.locator('dialog input[readonly]').inputValue(),'pfa_mock_secret');
  await page.locator('dialog [data-ext=agent-list]').click();
  await page.getByRole('heading',{name:'OpenShorts Windows Agents',exact:true}).waitFor();
+ assert.match(await page.locator('.agent-card').innerText(),/Transfer review 2/);
+ assert.equal(await page.locator('.agent-card').count(),1);
  await page.getByText('Belum melapor',{exact:false}).waitFor();
  assert.equal(await page.locator('dialog input[value=pfa_mock_secret]').count(),0);
  await page.locator('dialog [data-close]').first().click();

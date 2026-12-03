@@ -100,6 +100,43 @@ class AgentTest(unittest.TestCase):
         self.db=agent.connect(self.base/"queue.sqlite")
         self.assertFalse(agent.transfer_one(self.db,cfg,"secret",clock=lambda:201,send=send))
         self.assertEqual(self.file.read_bytes(),b"x"*20)
+    def test_retry_after_and_redacted_error(self):
+        from urllib.error import HTTPError
+        agent.scan(self.db,self.cfg,now=100)
+        agent.scan(self.db,self.cfg,storage=True,now=131,probe_fn=lambda p: {"width":1080})
+        def send(*args,**kwargs):
+            raise HTTPError("https://private.example",429,"secret text",{"Retry-After":"120"},None)
+        self.assertFalse(agent.transfer_one(self.db,{**self.cfg,"upload":True},"secret",clock=lambda:200,send=send))
+        self.assertEqual(self.db.execute("SELECT state,attempts,next_try FROM transfers").fetchone(),("retrying",1,320))
+        self.assertEqual(agent.transfer_errors(self.db),{"rate_limit":1})
+        self.db.close()
+        self.db=agent.connect(self.base/"queue.sqlite")
+        self.assertEqual(agent.transfer_errors(self.db),{"rate_limit":1})
+        self.assertTrue(self.file.exists())
+
+    def test_pausing_transfer_does_not_consume_retry(self):
+        agent.scan(self.db,self.cfg,now=100)
+        agent.scan(self.db,self.cfg,storage=True,now=131,probe_fn=lambda p: {"width":1080})
+        def send(cfg,token,action,data,**kwargs):
+            self.assertEqual(action,"start")
+            self.db.execute("INSERT OR REPLACE INTO control VALUES('paused','1')")
+            self.db.commit()
+            return {"id":"12345678-1234-1234-1234-123456789012","offset":0}
+        self.assertFalse(agent.transfer_one(self.db,{**self.cfg,"upload":True},"secret",clock=lambda:200,send=send))
+        self.assertEqual(self.db.execute("SELECT state,attempts FROM transfers").fetchone(),("retrying",0))
+        self.assertEqual(agent.transfer_errors(self.db),{})
+
+    def test_outside_current_scope_never_uploaded(self):
+        agent.scan(self.db,self.cfg,now=100)
+        agent.scan(self.db,self.cfg,storage=True,now=131,probe_fn=lambda p: {"width":1080})
+        other=self.base/"other"
+        other.mkdir()
+        def send(*args,**kwargs):
+            self.fail("Outside configured folder must never be sent")
+        self.assertFalse(agent.transfer_one(self.db,{**self.cfg,"roots":[(other,False)],"upload":True},"secret",clock=lambda:200,send=send))
+        self.assertEqual(agent.transfer_errors(self.db),{"integrity_or_receipt":1})
+        self.assertTrue(self.file.exists())
+
     def test_report_contains_only_counts(self):
         class Reply:
             def __enter__(self): return self
