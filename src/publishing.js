@@ -43,12 +43,12 @@ async function subtitleRoute(req,e,x,u){
  const validSub=!!sub&&['srt','vtt'].includes(sub.format)&&typeof sub.content==='string'&&sub.content.length<=32000&&sub.content.includes('-->');
  if(req.method==='GET')return {record:prior,available:validSub,subtitle:validSub?{name:sub.name,format:sub.format}:null};
  if(req.method!=='POST'||d.confirm!==true||!['deliver','check'].includes(d.action))throw x.error('Konfirmasi tindakan subtitle wajib.');
- if(d.action==='deliver'&&prior)return {record:prior};
+ if(d.action==='deliver'&&prior)return {record:prior,replay:true};
  if(d.action==='check'&&!prior)throw x.error('Belum ada pengiriman.',409);
  if(d.action==='deliver'&&(!validSub||typeof d.language!=='string'||!/^[a-z]{2,3}(?:-[A-Z]{2})?$/.test(d.language)))throw x.error('Subtitle SRT/VTT dan kode bahasa diperlukan.');
  const accountId=await x.postAccount(e,p),{token,account}=await x.accountAccess(e,accountId,true);
  const v=await x.remoteVideo(e,token,p.remote_id);
- if(!v||v.snippet?.channelId!==account.id||account.id!==evidence.channelId||v.status?.uploadStatus!=='processed')throw x.error('Identitas atau status video remote berubah.',409);
+ if(!v||v.snippet?.channelId!==account.id||account.id!==evidence.channelId||v.status?.uploadStatus!=='processed'||v.status?.privacyStatus!==p.privacy)throw x.error('Identitas atau status video remote berubah.',409);
  const auth={authorization:'Bearer '+token};
  const list=async()=>{const r=await (e.PF_FETCH||fetch)('https://www.googleapis.com/youtube/v3/captions?part=snippet&videoId='+encodeURIComponent(p.remote_id),{headers:auth,redirect:'error'});if(!r.ok)throw await providerError(r,'Akses subtitle YouTube gagal');const data=await r.json();if(!Array.isArray(data.items))throw x.error('Respons subtitle invalid.',502);return data.items};
  const matches=(t,record)=>captionId(t?.id)&&t.snippet?.videoId===record.videoId&&t.snippet?.language===record.language&&t.snippet?.name===record.name;

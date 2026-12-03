@@ -190,3 +190,6 @@ Agent retry and diagnostics hardening: jitter and bounded Retry-After, redacted 
 
 
 04R.8 / 03R.7 (0.7.32): explicit gated YouTube SRT/VTT delivery to verified published videos. ENABLE_YOUTUBE_CAPTIONS default absent/off; opt-in requests youtube.force-ssl on reconnect. Captions.list preflight and matching channel/video evidence, durable intent before multipart captions.insert, no automatic replay/replace/delete; acknowledged receipt separate from serving status. Read-only check of ambiguous track records marks found_unverified rather than assuming content identity. Auto cleanup skips pending YouTube subtitle media only when enabled; manual deletion remains explicit. Meta/TikTok subtitle delivery not implemented; use burned-in/manual alternatives. No production flag or OAuth changes applied. Official API: https://developers.google.com/youtube/data/reference/rest/v3/captions/insert and /list. Mock integration required.
+
+
+0.7.33: fix captions mock endpoint distinction (list versus multipart insert), test distinct remote videos and print failed response in regression. Require actual video privacy match, surface replayed unconfirmed record accurately in UI. No feature flag changes.
