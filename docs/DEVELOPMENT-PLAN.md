@@ -172,3 +172,6 @@ Agent retry and diagnostics hardening: jitter and bounded Retry-After, redacted 
 
 
 06G.3b (0.7.26 cloud / 0.7.7 agent): durable local ordinal checkpoint scoped to configured roots, committed after processing page; replay bounded per scan after restart, wrap on exhaustion. Directory iteration order is filesystem-dependent; changes are revisited after wrap (not an exact filesystem snapshot). Bounded local missing-record sweep and cursor. No source mutation or path telemetry. Tests cover restart, scope reset and sweep wrap. Real host acceptance pending.
+
+
+03R.6 / 05R.6 (0.7.27): independent provider account caps at activation, with separate manual pool per non-YouTube platform until binding; global daily cap unchanged. Shared schedule, bulk, recurring and CSV preflight use the same target grouping. Provider activation also uses existing local cancellation/evidence and trash guards. Fixed WIB retained. Regression tests distinguish same and different bound accounts. Agent run --once stays stateless to avoid replay starvation; continuous mode persists. No migration or real provider calls.

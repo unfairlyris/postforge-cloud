@@ -1,4 +1,4 @@
-import {policyKey,defaults} from './schedule-policy.js';
+import {policyKey,defaults,targetExpr} from './schedule-policy.js';
 // Recurring suggestions are templates only; they never create posts.
 // This slice uses explicitly fixed Asia/Jakarta (UTC+07:00), not browser timezone.
 const key='studio:recurring-slots',tz='Asia/Jakarta',shift=7*3600,day=86400;
@@ -40,7 +40,7 @@ export async function recurringRoute(req,e,x,u){
   const effectiveTarget=policy.enabled?Math.min(target,policy.dailyCap):target,gap=policy.enabled?Math.max(60,policy.gapMinutes*60):60;
   const [counts,occupied]=await Promise.all([
    x.all(e,"SELECT CAST((due+25200)/86400 AS INTEGER) AS d,COUNT(*) AS n FROM posts WHERE due>=? AND due<? AND state NOT IN ('draft','cancelled') GROUP BY d",first,end),
-   x.all(e,"SELECT due FROM posts WHERE due>=? AND due<? AND state NOT IN ('draft','cancelled') AND platform=? AND (?!='youtube' OR COALESCE((SELECT value FROM settings WHERE key='studio:post-account:'||posts.id),'legacy')=?) LIMIT 5001",first-gap,end+gap,platform,platform,accountId)
+   x.all(e,"SELECT due FROM posts WHERE due>=? AND due<? AND state NOT IN ('draft','cancelled') AND platform=? AND "+targetExpr('posts')+"=? LIMIT 5001",first-gap,end+gap,platform,accountId)
   ]);
   if(occupied.length>5000)throw x.error('Terlalu banyak jadwal untuk saran slot.',409);
   const days=new Map(counts.map(v=>[Number(v.d),Number(v.n)])),used=occupied.map(v=>Number(v.due)),targetDays=new Map(),exceptions=new Set(value.exceptions),results=[];

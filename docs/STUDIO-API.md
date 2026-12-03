@@ -181,3 +181,6 @@ No new HTTP endpoint or permission. Existing heartbeat transfer_review count is 
 
 
 0.7.26: agent 0.7.7 persists local discovery checkpoint and missing sweep cursor in SQLite control; no new cloud endpoint or telemetry field. Replay bounded, scope change invalidates checkpoint; actual traversal order can change.
+
+
+0.7.27: scheduling target pools use pinned YouTube accounts, bound Meta/TikTok targets, or unbound manual platform pool. Activation atomically checks the selected provider account cap/spacing and global daily cap. Unbound recurring suggestions and CSV use manual pool. Existing jobs not moved; fixed WIB policy unchanged.

@@ -506,7 +506,7 @@ def run(cfg, path, token, once=False):
             db.close()
     db = connect(path)
     thread = threading.Thread(target=heartbeat, daemon=True)
-    discovery=Discovery(cfg["roots"],db)
+    discovery=Discovery(cfg["roots"],None if once else db)
     try:
         if once:
             # Read server availability before the scan, then report current inventory.

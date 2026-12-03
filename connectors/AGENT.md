@@ -46,4 +46,6 @@ Set recover_expired=true in local config only if you want same-agent, same-manif
 
 
 ## 0.7.7 — Persistent discovery checkpoint
-Continuous run and run --once use the existing local SQLite control table to save a root-scope hash and ordinal after processing a bounded page. Restart replays at most one page per scan until the saved position is reached; changed directory ordering may cause repeats or skips until the next wrap. Root configuration changes invalidate the checkpoint. Missing-record checks are paginated locally (1,000 per scan). No file paths or checkpoints are sent to the cloud. Dry-run remains read-only. Real Windows host acceptance pending.
+Continuous run uses the existing local SQLite control table to save a root-scope hash and ordinal after processing a bounded page. Restart replays at most one page per scan until the saved position is reached; changed directory ordering may cause repeats or skips until the next wrap. Root configuration changes invalidate the checkpoint. Missing-record checks are paginated locally (1,000 per scan). No file paths or checkpoints are sent to the cloud. Dry-run remains read-only. Real Windows host acceptance pending.
+
+0.7.27 cloud: run --once intentionally keeps a stateless bounded page so repeated one-shot invocations do not stall during restart replay. Continuous mode retains checkpoints.

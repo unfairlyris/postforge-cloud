@@ -2,27 +2,29 @@
 // Fixed WIB day boundaries; no provider calls or automatic dispatch.
 export const policyKey='studio:schedule-policy';
 export const accountExpr=alias=>"COALESCE((SELECT value FROM settings WHERE key='studio:post-account:'||"+alias+".id),'legacy')";
+export const providerTargetExpr=alias=>"(CASE WHEN "+alias+".platform='tiktok' THEN (SELECT value FROM settings WHERE key='studio:tt-target:'||"+alias+".id) ELSE (SELECT value FROM settings WHERE key='studio:meta-target:'||"+alias+".id) END)";
+export const targetExpr=alias=>"(CASE WHEN "+alias+".platform='youtube' THEN "+accountExpr(alias)+" ELSE COALESCE("+providerTargetExpr(alias)+",'manual') END)";
 const policyValue=k=>"(SELECT CAST(json_extract(value,'$."+k+"') AS INTEGER) FROM settings WHERE key='"+policyKey+"')";
 export function scheduleGuard(due,platform,account,exclude=''){
  const day=Math.floor((due+25200)/86400)*86400-25200;
- const target="p.platform=? AND (?!='youtube' OR "+accountExpr('p')+"=?)";
+ const target="p.platform=? AND "+targetExpr('p')+"=?";
  const common="p.id!=? AND p.state NOT IN ('draft','cancelled')";
  const enabled=policyValue('enabled'),cap=policyValue('dailyCap'),per=policyValue('accountCap'),gap=policyValue('gapMinutes');
  return {sql:"(COALESCE("+enabled+",0)=0 OR ((SELECT COUNT(*) FROM posts p WHERE "+common+" AND p.due>=? AND p.due<?)<"+cap+" AND (SELECT COUNT(*) FROM posts p WHERE "+common+" AND "+target+" AND p.due>=? AND p.due<?)<"+per+" AND NOT EXISTS(SELECT 1 FROM posts p WHERE "+common+" AND "+target+" AND ABS(p.due-?)<MAX(60,"+gap+"*60))))",
- args:[exclude,day,day+86400,exclude,platform,platform,account,day,day+86400,exclude,platform,platform,account,due]};
+ args:[exclude,day,day+86400,exclude,platform,platform==='youtube'?account:'manual',day,day+86400,exclude,platform,platform==='youtube'?account:'manual',due]};
 }
 // For bulk, target and exclusion are correlated to the row, no extra round trips.
 export function bulkScheduleGuard(due){
  const day=Math.floor((due+25200)/86400)*86400-25200;
  const common="p.id!=posts.id AND p.state NOT IN ('draft','cancelled')";
- const target="p.platform=posts.platform AND (posts.platform!='youtube' OR "+accountExpr('p')+"="+accountExpr('posts')+")";
+ const target="p.platform=posts.platform AND "+targetExpr('p')+"="+targetExpr('posts');
  return {sql:"(COALESCE("+policyValue('enabled')+",0)=0 OR ((SELECT COUNT(*) FROM posts p WHERE "+common+" AND p.due>=? AND p.due<?)<"+policyValue('dailyCap')+" AND (SELECT COUNT(*) FROM posts p WHERE "+common+" AND "+target+" AND p.due>=? AND p.due<?)<"+policyValue('accountCap')+" AND NOT EXISTS(SELECT 1 FROM posts p WHERE "+common+" AND "+target+" AND ABS(p.due-?)<MAX(60,"+policyValue('gapMinutes')+"*60))))",args:[day,day+86400,day,day+86400,due]};
 }
-// Meta/TikTok manual-to-provider transition uses the same conservative platform-wide
-// limits as initial scheduling. Existing manual jobs count, except the job itself.
-export function providerActivationGuard(){
- const start="(CAST((posts.due+25200)/86400 AS INTEGER)*86400-25200)",common="p.id!=posts.id AND p.state NOT IN ('draft','cancelled')",target="p.platform=posts.platform";
- return "(COALESCE("+policyValue('enabled')+",0)=0 OR ((SELECT COUNT(*) FROM posts p WHERE "+common+" AND p.due>="+start+" AND p.due<"+start+"+86400)<"+policyValue('dailyCap')+" AND (SELECT COUNT(*) FROM posts p WHERE "+common+" AND "+target+" AND p.due>="+start+" AND p.due<"+start+"+86400)<"+policyValue('accountCap')+" AND NOT EXISTS(SELECT 1 FROM posts p WHERE "+common+" AND "+target+" AND ABS(p.due-posts.due)<MAX(60,"+policyValue('gapMinutes')+"*60))))";
+// Before binding, non-YouTube posts occupy a manual platform pool. Activation
+// moves one post into its pinned account pool, with the global cap unchanged.
+export function providerActivationGuard(account){
+ const start="(CAST((posts.due+25200)/86400 AS INTEGER)*86400-25200)",common="p.id!=posts.id AND p.state NOT IN ('draft','cancelled')",target="p.platform=posts.platform AND "+providerTargetExpr('p')+"=?";
+ return {sql:"(COALESCE("+policyValue('enabled')+",0)=0 OR ((SELECT COUNT(*) FROM posts p WHERE "+common+" AND p.due>="+start+" AND p.due<"+start+"+86400)<"+policyValue('dailyCap')+" AND (SELECT COUNT(*) FROM posts p WHERE "+common+" AND "+target+" AND p.due>="+start+" AND p.due<"+start+"+86400)<"+policyValue('accountCap')+" AND NOT EXISTS(SELECT 1 FROM posts p WHERE "+common+" AND "+target+" AND ABS(p.due-posts.due)<MAX(60,"+policyValue('gapMinutes')+"*60))))",args:[account,account]};
 }
 export const localCancelGuard="lease=0 AND session IS NULL AND remote_id IS NULL AND offset=0 AND NOT EXISTS(SELECT 1 FROM settings WHERE key IN ('studio:remote:'||posts.id,'studio:deleting:'||posts.media_id))";
 export const defaults={enabled:false,dailyCap:3,accountCap:3,gapMinutes:30};
@@ -51,8 +53,8 @@ export async function schedulePolicy(req,e,x,u){
     if(!['youtube','instagram','facebook','tiktok'].includes(p.platform))reasons.push('unsupported_platform');
     if(!reasons.length&&policy.enabled){
      const start=day(v.due)*86400-25200,gap=Math.max(60,policy.gapMinutes*60);
-     const ids=[p.id,...simulated.keys()],where="p.state NOT IN ('draft','cancelled') AND p.id NOT IN ("+ids.map(()=>'?').join(',')+")",target="p.platform=? AND (?!='youtube' OR "+accountExpr('p')+"=?)";
-     const n=await x.one(e,"SELECT (SELECT COUNT(*) FROM posts p WHERE "+where+" AND p.due>=? AND p.due<?) AS daily,(SELECT COUNT(*) FROM posts p WHERE "+where+" AND "+target+" AND p.due>=? AND p.due<?) AS targetCount,(SELECT COUNT(*) FROM posts p WHERE "+where+" AND "+target+" AND ABS(p.due-?)<?) AS spacing",...ids,start,start+86400,...ids,p.platform,p.platform,p.accountId,start,start+86400,...ids,p.platform,p.platform,p.accountId,v.due,gap);
+     const ids=[p.id,...simulated.keys()],where="p.state NOT IN ('draft','cancelled') AND p.id NOT IN ("+ids.map(()=>'?').join(',')+")",target="p.platform=? AND "+targetExpr('p')+"=?";
+     const n=await x.one(e,"SELECT (SELECT COUNT(*) FROM posts p WHERE "+where+" AND p.due>=? AND p.due<?) AS daily,(SELECT COUNT(*) FROM posts p WHERE "+where+" AND "+target+" AND p.due>=? AND p.due<?) AS targetCount,(SELECT COUNT(*) FROM posts p WHERE "+where+" AND "+target+" AND ABS(p.due-?)<?) AS spacing",...ids,start,start+86400,...ids,p.platform,p.platform==='youtube'?p.accountId:'manual',start,start+86400,...ids,p.platform,p.platform==='youtube'?p.accountId:'manual',v.due,gap);
      const prior=[...simulated.values()].filter(active);
      if(Number(n.daily)+prior.filter(q=>day(q.due)===day(v.due)).length>=policy.dailyCap)reasons.push('daily_cap');
      if(Number(n.targetCount)+prior.filter(q=>sameTarget(p,q)&&day(q.due)===day(v.due)).length>=policy.accountCap)reasons.push('target_cap');
