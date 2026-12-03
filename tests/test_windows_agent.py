@@ -170,6 +170,37 @@ class AgentTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             agent.read_sidecar(self.file)
 
+    def test_discovery_pages_reach_tail_and_wrap(self):
+        for i in range(12):
+            (self.root/("clip-%02d.mp4"%i)).write_bytes(b"x"*20)
+        for i in range(8):
+            (self.root/("skip-%02d.txt"%i)).write_text("skip")
+        discovery=agent.Discovery(self.cfg["roots"])
+        try:
+            found=set()
+            for i in range(6):
+                found.update(discovery.page(limit=4))
+            self.assertEqual(found,set(self.root.glob("*.mp4")))
+            self.assertTrue(discovery.page(limit=30))
+        finally:
+            discovery.close()
+
+    def test_confirmed_byte_progress(self):
+        agent.scan(self.db,self.cfg,now=100)
+        agent.scan(self.db,self.cfg,storage=True,now=131,probe_fn=lambda p: {"width":1080})
+        rid="12345678-1234-1234-1234-123456789012"
+        def send(cfg,token,action,data,**params):
+            if action=="start":
+                self.assertEqual(agent.transfer_progress(self.db,200),{"active":1,"confirmedBytes":0,"totalBytes":20})
+                return {"id":rid,"offset":0}
+            if action=="part":
+                self.assertEqual(agent.transfer_progress(self.db,200)["confirmedBytes"],0)
+                return {"id":rid,"offset":20}
+            self.assertEqual(agent.transfer_progress(self.db,200),{"active":1,"confirmedBytes":20,"totalBytes":20})
+            return {"id":rid,"offset":20,"state":"review","receipt":True}
+        self.assertTrue(agent.transfer_one(self.db,{**self.cfg,"upload":True},"secret",clock=lambda:200,send=send))
+        self.assertEqual(agent.transfer_progress(self.db,200),{"active":0,"confirmedBytes":0,"totalBytes":0})
+
     def test_report_contains_only_counts(self):
         class Reply:
             def __enter__(self): return self

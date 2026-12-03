@@ -34,6 +34,11 @@ export async function agentHeartbeat(req,e,x){
  if(!states.includes(d.state)||typeof d.version!=='string'||!/^[0-9.]{1,20}$/.test(d.version)||!d.counts||typeof d.ffprobe!=='boolean')throw x.error('Agent report invalid.');
  const counts={};for(const k of ['stabilizing','ready','blocked_storage','oversize','needs_review','missing','paused','transferred','retrying','transfer_review']){const n=d.counts[k]??0;if(!Number.isSafeInteger(n)||n<0||n>1000000)throw x.error('Agent count invalid.');counts[k]=n}
  const report={state:d.state,version:d.version,counts,ffprobe:d.ffprobe,at:x.now()};
+ if(d.progress!==undefined){
+  const p=d.progress;
+  if(!p||typeof p!=='object'||!Number.isSafeInteger(p.active)||p.active<0||p.active>1000000||!Number.isSafeInteger(p.confirmedBytes)||!Number.isSafeInteger(p.totalBytes)||p.confirmedBytes<0||p.totalBytes<p.confirmedBytes||p.totalBytes>p.active*80000000||(p.active===0&&p.totalBytes!==0)||(p.active>0&&p.totalBytes<p.active*12))throw x.error('Agent progress invalid.');
+  report.progress={active:p.active,confirmedBytes:p.confirmedBytes,totalBytes:p.totalBytes};
+ }
  const result=await x.run(e,'UPDATE settings SET value=? WHERE key=? AND value=?',JSON.stringify({...v,report}),prefix+d.id,row.value);
  if(!result.meta?.changes)throw x.error('Agent changed; retry.',409);
  return {ok:true,storageEnabled:!!e.MEDIA,maxFileBytes:Math.min(80000000,Math.max(1,Number(e.MAX_FILE_BYTES)||80000000)),ingestEnabled:v.ingest===true,scope:v.ingest?'worker:heartbeat,ingest':'worker:heartbeat'};

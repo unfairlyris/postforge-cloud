@@ -106,3 +106,6 @@ Agent retry and diagnostics hardening: jitter and bounded Retry-After, redacted 
 
 
 06G.2a (0.7.4): explicit local allow_sidecars (false by default), bounded exact-sibling SRT/VTT and ffprobe technical metadata; authenticated ingest-only write to existing Asset Inspector record after verified R2 receipt, review-state and same-agent guard, CAS and no overwrite, replay safe. Expired start reconciles verified completed object before expiry rejection. Unfinished expired sessions still require owner cancellation. No cover/JSON/transcript sync, late sidecars after transferred state, actual R2/Windows host acceptance or new UI page; remaining recovery and telemetry work open.
+
+
+06G.3a (0.7.5): continuous bounded discovery traversal advances across scans and roots, depth cap 32, wraps on exhaustion; aggregate confirmed-byte heartbeat with optional backward-compatible validated schema and existing agent card display, no duplicate upload panel. Missing files excluded from transfer counts. Added Python/backend/browser regression. 06G.2a checks all succeeded at 14b1301de67157884e8ecf7b9531fc18122219c2; new SHA requires recheck. Persistent restart cursor, completion marker and real Windows/R2 acceptance remain pending.

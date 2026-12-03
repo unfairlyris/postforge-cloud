@@ -293,10 +293,11 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  assert.match(await page.locator('.agent-card').innerText(),/Transfer review 0/);
  assert.equal(await page.locator('dialog input[value=pfa_mock_secret]').count(),0);
  // Simulate the next real heartbeat, not a report at enrollment.
- agentRows[0].report={at:Math.floor(Date.now()/1000),state:'degraded',version:'0.7.3',ffprobe:true,counts:{transfer_review:2}};
+ agentRows[0].report={at:Math.floor(Date.now()/1000),state:'degraded',version:'0.7.5',ffprobe:true,counts:{transfer_review:2},progress:{active:1,confirmedBytes:5000000,totalBytes:10000000}};
  await page.locator('dialog [data-ext=agent-list]').click();
  await page.locator('.agent-card').getByText('degraded',{exact:false}).waitFor();
  assert.match(await page.locator('.agent-card').innerText(),/Transfer review 2/);
+ assert.match(await page.locator('.agent-card').innerText(),/5.0 MB \/ 10.0 MB terkonfirmasi · 50% · 1 aktif/);
  assert.match(await page.locator('.agent-card').innerText(),/OpenShorts Windows/);
  assert.equal(await page.locator('.agent-card').count(),1);
  assert.equal(await page.getByText('Belum melapor',{exact:false}).count(),0);

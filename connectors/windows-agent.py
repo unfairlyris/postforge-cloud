@@ -4,6 +4,7 @@ Opt-in scoped ingest; no publication or source modification. Python 3.8+.
 """
 import argparse
 import hashlib
+import itertools
 import random
 from email.utils import parsedate_to_datetime
 import uuid
@@ -21,7 +22,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.7.4"
+VERSION = "0.7.5"
 STATES = ("stabilizing", "ready", "blocked_storage", "oversize", "needs_review", "missing", "paused")
 LIMIT = 1000
 
@@ -78,37 +79,65 @@ def unsafe(p):
         return True
 
 
-def candidates(roots):
-    """Bounded traversal, no links/reparse points, no hidden/temp files."""
-    visited = 0
-    for root, recursive in roots:
-        stack = [root]
-        while stack:
-            directory = stack.pop()
-            if unsafe(directory) or any(unsafe(parent) for parent in directory.parents):
-                continue
+def walk_entries(roots):
+    """Yield one observation per directory entry, including non-media entries."""
+    def walk(root, directory, recursive, depth):
+        if depth>32 or unsafe(directory) or any(unsafe(parent) for parent in directory.parents):
+            return
+        try:
             with os.scandir(directory) as items:
                 for entry in items:
-                    visited += 1
-                    if visited > LIMIT:
-                        return
-                    p = pathlib.Path(entry.path)
-                    if entry.name.startswith(".") or unsafe(p):
-                        continue
-                    if entry.is_dir(follow_symlinks=False):
-                        if recursive and entry.name.lower() not in ("temp", "tmp", "cache", "__pycache__"):
-                            stack.append(p)
-                        continue
-                    if not entry.is_file(follow_symlinks=False) or p.suffix.lower() != ".mp4" or p.stem.lower().endswith((".partial", ".tmp", ".part")):
-                        continue
+                    p=pathlib.Path(entry.path)
                     try:
-                        resolved = p.resolve(strict=True)
-                        resolved.relative_to(root)
-                        if unsafe(p):
+                        if entry.name.startswith(".") or unsafe(p) or any(unsafe(parent) for parent in p.parents):
+                            yield None
                             continue
-                        yield resolved
-                    except (OSError, ValueError):
-                        continue
+                        if entry.is_dir(follow_symlinks=False):
+                            yield None
+                            if recursive and entry.name.lower() not in ("temp","tmp","cache","__pycache__"):
+                                yield from walk(root,p,recursive,depth+1)
+                            continue
+                        if not entry.is_file(follow_symlinks=False) or p.suffix.lower()!=".mp4" or p.stem.lower().endswith((".partial",".tmp",".part")):
+                            yield None
+                            continue
+                        resolved=p.resolve(strict=True)
+                        resolved.relative_to(root)
+                        yield resolved if not unsafe(p) else None
+                    except (OSError,ValueError):
+                        yield None
+        except OSError:
+            return
+    for root,recursive in roots:
+        yield from walk(root,root,recursive,0)
+
+
+class Discovery:
+    """Keep the bounded traversal position between live scans, not across restart."""
+    def __init__(self,roots):
+        self.roots=roots
+        self.iterator=None
+
+    def page(self,limit=None):
+        limit=LIMIT if limit is None else limit
+        if self.iterator is None:
+            self.iterator=walk_entries(self.roots)
+        entries=list(itertools.islice(self.iterator,limit))
+        if len(entries)<limit:
+            self.close()
+        return [p for p in entries if p is not None]
+
+    def close(self):
+        if self.iterator is not None:
+            self.iterator.close()
+            self.iterator=None
+
+
+def candidates(roots):
+    discovery=Discovery(roots)
+    try:
+        yield from discovery.page()
+    finally:
+        discovery.close()
 
 
 def connect(path):
@@ -156,12 +185,12 @@ def paused(db):
     return db.execute("SELECT value FROM control WHERE key='paused'").fetchone() == ("1",)
 
 
-def scan(db, cfg, storage=False, now=None, probe_fn=probe):
+def scan(db, cfg, storage=False, now=None, probe_fn=probe, discovery=None):
     now = time.time() if now is None else now
     if paused(db):
         return
     budget = 4
-    for p in candidates(cfg["roots"]):
+    for p in (discovery.page() if discovery is not None else candidates(cfg["roots"])):
         try:
             st = p.stat()
             sig = (st.st_size, st.st_mtime_ns)
@@ -207,9 +236,17 @@ def scan(db, cfg, storage=False, now=None, probe_fn=probe):
 def counts(db):
     values = dict(db.execute("SELECT state,COUNT(*) FROM inventory GROUP BY state"))
     result = {s: values.get(s, 0) for s in STATES}
-    result.update(dict(db.execute("SELECT t.state,COUNT(*) FROM transfers t JOIN inventory i ON t.path=i.path AND t.size=i.size AND t.mtime=i.mtime WHERE t.state IN ('transferred','retrying') GROUP BY t.state")))
-    result['transfer_review'] = db.execute("SELECT COUNT(*) FROM transfers t JOIN inventory i ON t.path=i.path AND t.size=i.size AND t.mtime=i.mtime WHERE t.state='review'").fetchone()[0]
+    result.update(dict(db.execute("SELECT t.state,COUNT(*) FROM transfers t JOIN inventory i ON t.path=i.path AND t.size=i.size AND t.mtime=i.mtime WHERE i.state!='missing' AND t.state IN ('transferred','retrying') GROUP BY t.state")))
+    result['transfer_review'] = db.execute("SELECT COUNT(*) FROM transfers t JOIN inventory i ON t.path=i.path AND t.size=i.size AND t.mtime=i.mtime WHERE i.state!='missing' AND t.state='review'").fetchone()[0]
     return result
+
+
+def transfer_progress(db, now=None):
+    now=time.time() if now is None else now
+    active,confirmed,total=db.execute("""SELECT COUNT(*),COALESCE(SUM(t.offset),0),COALESCE(SUM(t.size),0)
+        FROM transfers t JOIN inventory i ON t.path=i.path AND t.size=i.size AND t.mtime=i.mtime
+        WHERE i.state!='missing' AND t.state='uploading' AND t.lease>?""",(now,)).fetchone()
+    return {"active":active,"confirmedBytes":confirmed,"totalBytes":total}
 
 
 def transfer_errors(db):
@@ -240,7 +277,7 @@ def report(cfg, db, token):
     c = counts(db)
     state = "paused" if paused(db) else "blocked_storage" if c["blocked_storage"] else "degraded" if c["needs_review"] or c["transfer_review"] else "ready" if c["ready"] else "scanning"
     body = json.dumps({"id": cfg["id"], "version": VERSION, "state": state,
-                       "counts": c, "ffprobe": bool(shutil.which("ffprobe"))}).encode()
+                       "counts": c, "progress": transfer_progress(db), "ffprobe": bool(shutil.which("ffprobe"))}).encode()
     req = urllib.request.Request(cfg["origin"] + "/api/v1/agent/heartbeat", data=body,
                                  headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
     with urllib.request.build_opener(NoRedirect()).open(req, timeout=15) as response:
@@ -426,6 +463,7 @@ def run(cfg, path, token, once=False):
             db.close()
     db = connect(path)
     thread = threading.Thread(target=heartbeat, daemon=True)
+    discovery=Discovery(cfg["roots"])
     try:
         if once:
             # Read server availability before the scan, then report current inventory.
@@ -437,12 +475,13 @@ def run(cfg, path, token, once=False):
             return
         thread.start()
         while True:
-            scan(db, {**cfg, "max": storage["max"]}, storage["enabled"])
+            scan(db, {**cfg, "max": storage["max"]}, storage["enabled"], discovery=discovery)
             if storage["enabled"] and storage["ingest"]:
                 transfer_one(db, cfg, token)
             stop.wait(cfg["scan"])
     finally:
         stop.set()
+        discovery.close()
         if thread.is_alive():
             thread.join(16)
         db.close()
@@ -489,7 +528,7 @@ def main(argv=None):
                 db.execute("DELETE FROM transfer_errors WHERE path IN (SELECT path FROM transfers WHERE state='retrying' AND attempts=0 AND next_try=0)")
                 db.commit()
             print(json.dumps({"version": VERSION, "paused": paused(db), "counts": counts(db),
-                              "transfer_errors": transfer_errors(db), "upload_supported": True,
+                              "transfer_errors": transfer_errors(db), "progress": transfer_progress(db), "upload_supported": True,
                               "upload_configured": cfg.get("upload", False), "sidecars_configured": cfg.get("sidecars", False)}))
         finally:
             db.close()

@@ -35,3 +35,7 @@ Status and redacted diagnostics distinguish ingest capability from local opt-in 
 
 ## 0.7.4 — Optional sidecar synchronization
 Keep allow_sidecars false unless you explicitly want subtitle content and ffprobe metadata sent with opt-in ingest. Exact same-basename lowercase .srt or .vtt sibling only, UTF-8, at most 128,000 bytes / 32,000 UTF-16 units; two siblings, links, invalid or changed files require review. No local paths sent; owner values never overwritten, only own verified review media accepted. Transfer marked complete locally only after requested sidecar receipt. Retry resumes verified media rather than reuploading; no automatic late sidecar sync, cover or JSON import. Expired completed R2 objects can reconcile; unfinished expired sessions still require explicit owner cancellation. Actual production remains unverified.
+
+
+## 0.7.5 — Fair discovery and transfer telemetry
+Continuous run retains a bounded traversal iterator across scans, reaching later entries rather than restarting at the first 1,000 each time. Traversal restarts after exhaustion or process restart, depth capped at 32; dry-run/once still single bounded page. No link traversal. Active lease telemetry reports only aggregate server-confirmed byte offsets/total and active count; no file path, name or token. Older heartbeat reports have no progress value. Existing agent card shows progress on refresh, not live streaming. Missing media excluded from transfer counts. Persistent scan cursor across restart, bounded missing-record sweep and completion markers remain open.

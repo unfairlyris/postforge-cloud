@@ -115,3 +115,6 @@ No new HTTP endpoint or permission. Existing heartbeat transfer_review count is 
 
 
 0.7.4: POST /api/v1/agent/ingest/sidecar?agent=ID, existing ingest token, body {id,metadata:{width,height,duration,fps,codec},subtitle?:{name,format,content}}. Same-agent verified R2 object in review only; existing asset settings CAS; existing nonempty values cannot be replaced. Identical replay returns unchanged; conflicting/approved/trashed asset returns 409, missing/wrong agent 404, no storage 503. No publication or new asset store.
+
+
+0.7.5: optional heartbeat progress {active,confirmedBytes,totalBytes}; validated integer counts and bounded byte relationships, only these fields persisted. Report is active lease snapshot of acknowledged offsets, not upload speed or queued bytes. Omitted by older agents; UI does not invent data.

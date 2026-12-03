@@ -557,6 +557,11 @@ test('scoped Windows agent: identity isolation, no storage, rotation and revocat
  const heartbeat=(token,id='win1')=>call(env,'/api/v1/agent/heartbeat',{auth:null,method:'POST',headers:{authorization:'Bearer '+token},data:{id,state:'blocked_storage',version:'0.7.0',counts:{blocked_storage:2},ffprobe:true,path:'do-not-store'}});
  assert.equal((await heartbeat(a.token,'win2')).status,401);assert.equal((await heartbeat(e.WORKER_TOKEN)).status,401);
  const res=await heartbeat(a.token);assert.equal(res.status,200);assert.equal((await res.json()).storageEnabled,false);
+ const progress=(p)=>call(env,'/api/v1/agent/heartbeat',{auth:null,method:'POST',headers:{authorization:'Bearer '+a.token},data:{id:'win1',state:'ready',version:'0.7.5',counts:{blocked_storage:2},ffprobe:true,progress:p}});
+ assert.equal((await progress({active:1,confirmedBytes:21,totalBytes:20})).status,400);
+ assert.equal((await progress({active:0,confirmedBytes:0,totalBytes:20})).status,400);
+ assert.equal((await progress({active:1,confirmedBytes:10,totalBytes:20,path:'do-not-store'})).status,200);
+ const pr=(await(await call(env,path)).json()).rows[0].report.progress;assert.deepEqual(pr,{active:1,confirmedBytes:10,totalBytes:20});
  const list=await(await call(env,path)).json();assert.equal(list.rows[0].report.counts.blocked_storage,2);assert.equal(list.rows[0].report.path,undefined);assert.equal(list.rows[0].digest,undefined);
  assert.equal(JSON.stringify(list).includes(a.token),false);assert.equal(db.prepare("SELECT value FROM settings WHERE key='studio:agent:win1'").get().value.includes(a.token),false);
  for(const route of ['/api/v1/posts','/api/state'])assert.equal((await call(env,route,{auth:null,headers:{authorization:'Bearer '+a.token}})).status,401);
