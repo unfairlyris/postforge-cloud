@@ -10,14 +10,15 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  page.on('pageerror',e=>errors.push(e.message));
  const now=Math.floor(Date.now()/1000),post={id:'p1',media_id:'m1',platform:'youtube',title:'Clip A',caption:'caption',state:'review',due:now,updated:now,error:'Mock failure',privacy:'private',attempts:2},media={id:'m1',name:'clip.mp4',state:'approved',created:now,size:100};
  const notification={id:'post:p1:'+now,severity:'error',title:'Publikasi perlu perhatian',detail:'Clip A',at:now,target:'jobs',postId:'p1'};
- let read=false;const jobs=[];
+ let read=false;const jobs=[];const ig={id:'p2',media_id:'m1',platform:'instagram',title:'Meta Clip',caption:'caption',state:'manual',privacy:'public',due:now,updated:now};
  await page.route('https://postforge.test/**',async route=>{
   const u=new URL(route.request().url()),p=u.pathname;
   if(p.startsWith('/api/')){
    let data={};
-   if(p==='/api/state')data={posts:[post],media:[media],audit:[],storageEnabled:true,storageUsed:100,storageLimit:1000,paused:true};
-   else if(p==='/api/studio')data={counts:[{platform:'youtube',state:'review',total:5}],mediaCounts:[{state:'approved',total:1}],version:'0.4.0'};
+   if(p==='/api/state')data={posts:[post,ig],media:[media],audit:[],storageEnabled:true,storageUsed:100,storageLimit:1000,paused:true};
+   else if(p==='/api/studio')data={counts:[{platform:'youtube',state:'review',total:5}],mediaCounts:[{state:'approved',total:1}],version:'0.4.4',meta:{configured:true,accounts:[{target:'instagram:456',platform:'instagram',id:'456',title:'IG Test',connected:true,verifiedAt:now}]}};
    else if(p==='/api/studio/center')data={at:now,counts:[{platform:'youtube',state:'review',total:5}],media:[{state:'approved',total:1}],upcoming:[],failures:[post],upcoming24:0,upcoming7:0,completed24:0,dailyTarget:3,workers:[],storage:{enabled:true,used:100,limit:1000},connected:false,paused:true,notifications:[{...notification,read}],unread:read?0:1};
+   else if(p==='/api/studio/meta/candidates')data={pages:[{id:'123',name:'Page Test',igId:'456',igName:'IG Test'}]};
    else if(p==='/api/studio/jobs'){jobs.push(u.searchParams.get('status'));data={page:0,total:1,rows:[post]}}
    else if(p==='/api/studio/notifications'){read=route.request().postDataJSON().read;data={ok:true}}
    else if(p.startsWith('/api/media/'))return route.fulfill({status:404,body:''});
@@ -40,6 +41,9 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  await page.reload();await page.getByRole('button',{name:'Tandai belum dibaca',exact:true}).waitFor();
  await page.locator('.sidebar [data-go=dashboard]').click();await page.locator('[data-ext=jump][data-value=content][data-id=approved]').first().click();await page.locator('.media-card').first().waitFor();
  await page.locator('[data-ext=sidebar]').click();await page.locator('.shell.collapsed').waitFor();await page.locator('[data-ext=sidebar]').click();
+ await page.locator('.sidebar [data-go=settings]').click();await page.getByRole('heading',{name:'Meta Reels accounts',exact:true}).waitFor();
+ await page.locator('[data-ext=meta-candidates]').click();await page.getByRole('heading',{name:'Page Test',exact:true}).waitFor();await page.locator('dialog [data-close]').first().click();
+ await page.locator('.sidebar [data-go=queue]').click();await page.locator('[data-post="p2"]').first().click();await page.locator('[data-ext=meta-enable]').click();await page.getByRole('button',{name:'IG Test',exact:true}).waitFor();await page.locator('dialog [data-close]').first().click();
  await page.setViewportSize({width:390,height:844});await page.locator('.sidebar [data-go=dashboard]').click();await page.getByRole('heading',{name:'Command Center',exact:true}).waitFor();assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2),'mobile dashboard overflow');
  assert.deepEqual(errors,[]);
  }finally{await browser.close()}

@@ -184,9 +184,9 @@ test('Meta OAuth, explicit public opt-in, private R2 upload, verification and am
  throw Error('Unexpected Meta endpoint: '+p);
  };
  try{
- for(const platform of ['instagram','facebook','instagram']){
+ for(const [scenario,platform] of ['instagram','facebook','instagram'].entries()){
   const {e,db}=setup();Object.assign(e,{META_APP_ID:'1234',META_APP_SECRET:'app-secret',META_LOGIN_CONFIG_ID:'1235',META_GRAPH_VERSION:'v27.0'});
-  failPublish=platform==='instagram'&&igPublished;
+  failPublish=scenario===2;igPublished=false;fbPublished=false;
   assert.equal((await call(e,'/api/studio/meta',{auth:null})).status,401);
   const start=await call(e,'/api/studio/meta/start',{method:'POST',data:{}});assert.equal(start.status,200);
   const state=new URL((await start.json()).url).searchParams.get('state');
