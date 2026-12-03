@@ -510,6 +510,9 @@ test('planner period query includes old posts outside global snapshot, filters a
  // Use distinct media for active entries because each media/platform has a uniqueness guard.
  for(let i=0;i<501;i++){const id='planner-m'+i;db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES(?,?,?,?,?,?)").run(id,'clip.mp4',100,'approved',now,'worker');insert.run('active-'+i,id,'facebook','Bulk','caption','private',from+120,'published',now)}
  v=await(await get()).json();assert.equal(v.total,502);assert.equal(v.rows.length,500);assert.equal(v.truncated,true);
+ const filtered=await(await get('&platform=youtube')).json();assert.equal(filtered.total,0);assert.ok(filtered.capacity.days.reduce((n,d)=>n+d.used,0)>=502);
+ await call(e,'/api/studio/schedule-policy',{method:'POST',data:{enabled:true,dailyCap:3,accountCap:2,gapMinutes:30}});
+ const capped=await(await get('&platform=youtube')).json();assert.equal(capped.capacity.enabled,true);assert.equal(capped.capacity.dailyCap,3);assert.ok(capped.capacity.days.some(d=>d.used>=501&&d.remaining===0));
 });
 
 test('planner backlog and guarded bulk scheduling: explicit rights, audience, stale snapshot and account protection',async()=>{

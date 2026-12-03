@@ -157,3 +157,6 @@ No new HTTP endpoint or permission. Existing heartbeat transfer_review count is 
 
 
 0.7.18: library/assign accepts mode:'replace' (default), 'add', 'remove'. Add/remove require non-null collectionId, max ten memberships per media. Library rows/detail add collectionIds[]; collectionId remains first membership or null for legacy clients. Counts/filter direct membership, no duplicate media. Collection deletion removes only its membership; replace/null clears all.
+
+
+0.7.19: planner GET adds capacity:{timezone:'Asia/Jakarta',enabled,dailyCap,days:[{date,used,remaining}]}. Counts all non-draft/non-cancelled posts across platforms and filters over whole WIB days intersecting requested range. remaining is null when policy disabled. Global daily capacity, not per-target availability or a reservation.

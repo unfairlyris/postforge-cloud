@@ -36,7 +36,7 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
    else if(p==='/api/studio/recurring/next')data={slots:[{due:now+86400}],timezone:'Asia/Jakarta',dailyTarget:3};
    else if(p==='/api/studio/planner/backlog')data={page:0,total:unscheduled.filter(p=>p.state==='draft').length,rows:unscheduled.filter(p=>p.state==='draft'),media:[freshMedia]};
    else if(p==='/api/studio/bulk'){const d=route.request().postDataJSON();plannerWrites.push(d);d.ids.forEach((id,i)=>{const p=unscheduled.find(p=>p.id===id);if(p){p.state='manual';p.due=d.due+i*d.interval*60}});data={results:d.ids.map(id=>({id,ok:true}))}}
-   else if(p==='/api/studio/planner'){const from=Number(u.searchParams.get('from')),to=Number(u.searchParams.get('to')),platform=u.searchParams.get('platform'),status=u.searchParams.get('status'),q=u.searchParams.get('q')||'';const rows=[post,ig,tt,...unscheduled.filter(p=>p.state!=='draft')].filter(p=>p.due>=from&&p.due<to&&(platform==='all'||p.platform===platform)&&(status==='all'||p.state===status)&&p.title.toLowerCase().includes(q.toLowerCase()));data={from,to,total:rows.length,rows,truncated:false}}
+   else if(p==='/api/studio/planner'){const from=Number(u.searchParams.get('from')),to=Number(u.searchParams.get('to')),platform=u.searchParams.get('platform'),status=u.searchParams.get('status'),q=u.searchParams.get('q')||'';const rows=[post,ig,tt,...unscheduled.filter(p=>p.state!=='draft')].filter(p=>p.due>=from&&p.due<to&&(platform==='all'||p.platform===platform)&&(status==='all'||p.state===status)&&p.title.toLowerCase().includes(q.toLowerCase()));data={from,to,total:rows.length,rows,truncated:false,capacity:{timezone:'Asia/Jakarta',enabled:true,dailyCap:3,days:Array.from({length:Math.ceil((to-from)/86400)},(_,i)=>({date:new Date((from+25200+i*86400)*1000).toISOString().slice(0,10),used:3,remaining:0}))}}}
    else if(p==='/api/studio/assets/trash')data={rows:[]};
    else if(p==='/api/studio/assets'){if(route.request().method()==='POST'){const d=route.request().postDataJSON();sidecars.set(d.id,{...(sidecars.get(d.id)||{}),...d,...(d.subtitle?{subtitleName:d.subtitle.name}:{})});data={ok:true}}else data={asset:sidecars.get(u.searchParams.get('id'))||{},variants:[]}}
    else if(p==='/api/studio/library/assign'){const d=route.request().postDataJSON();assignments.push(d);data={results:d.ids.map(id=>({id,ok:true}))}}
@@ -185,7 +185,7 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
 
  await page.locator('.sidebar [data-go=calendar]').click();
  await page.locator('.planner-grid').waitFor();
- assert.equal(await page.locator('.planner-cell').count(),42);
+ assert.equal(await page.locator('.planner-cell').count(),42);assert.equal(await page.locator('.planner-cell .capacity-full').count(),42);
  await page.locator('[data-ext=planner-mode][data-value=week]').click();
  await page.locator('.planner-week').waitFor();assert.equal(await page.locator('.planner-week .planner-slot').count(),168);
  await page.locator('[data-ext=planner-mode][data-value=day]').click();

@@ -148,3 +148,6 @@ Agent retry and diagnostics hardening: jitter and bounded Retry-After, redacted 
 
 
 04R.4 (0.7.18): multiple virtual memberships (max ten per media) using existing media-collection setting; scalar values remain readable, add/remove use atomic SQL JSON update, replace preserves original drag-and-drop semantics. Collection filter/count includes all memberships without duplicating media rows; deletion removes only that membership, existing asset purge removes entire setting. Bulk toolbar adds add/remove; inspector displays memberships. No physical media move, new table or migration. Tests cover old scalar, repeated add, remove, replace, deletion and counts.
+
+
+05R.5 (0.7.19): global daily-capacity heatmap on existing monthly cells and week/day timelines, aggregated from full database independently of filter and 500-row render cap; zero-filled days, disabled policy reports counts without a limit. Same fixed WIB boundaries as scheduling guards. Advisory only, no slot reservations. Responsive labels and explicit global legend. Configurable IANA timezone/DST remains pending.
