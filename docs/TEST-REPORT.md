@@ -31,3 +31,6 @@ At commit ac0d69b4c9321a4e0512124c76c86e2bb75d34d0: 35/35 Node tests, 9/9 Python
 
 
 0.7.39 commit 3ed30fd7f014b4fa3100f9b8a7b316c4ac81bb3e: all four CI checks passed (51 Node, 17 Python each OS). 0.7.40 adds retention, expiry and conversion regression; verify exact SHA CI before acceptance.
+
+
+0.7.40 commit 463ebdb56069b12f76dc908dca6ee450e23267c1: all four checks passed (54 Node, 17 Python each OS). 0.7.41 requires new AI regression acceptance.

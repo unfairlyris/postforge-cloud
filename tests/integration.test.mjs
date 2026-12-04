@@ -1337,3 +1337,57 @@ test('event retention skips expired pending delivery and exports terminal eviden
  db.prepare("UPDATE media SET state='uploading' WHERE id='evt-ret-a'").run();db.prepare("UPDATE media SET state='review' WHERE id='evt-ret-a'").run();
  assert.equal(db.prepare("SELECT COUNT(*) n FROM workflow_events").get().n,1);
 });
+
+
+test('AI provider registry requires migration, consent, quota reservation and exact preview; no real requests',async()=>{
+ const {e,db}=setup(),path='/api/studio/ai';let requests=0,mode='success',release;
+ Object.assign(e,{OPENAI_API_KEY:'fixture-secret',OPENAI_MODEL:'fixture-openai',OPENAI_INPUT_MICROS_PER_MILLION:'1000000',OPENAI_OUTPUT_MICROS_PER_MILLION:'2000000',DEEPSEEK_API_KEY:'fixture-deepseek-secret',DEEPSEEK_MODEL:'fixture-deepseek',DEEPSEEK_INPUT_MICROS_PER_MILLION:'100000',DEEPSEEK_OUTPUT_MICROS_PER_MILLION:'200000'});
+ e.PF_FETCH=async(url,opts)=>{
+  requests++;assert.equal(opts.redirect,'error');const d=JSON.parse(opts.body);
+  if(mode==='wait')await new Promise(r=>release=r);
+  if(mode==='http')return js({error:'fixture-secret'},429);
+  if(url==='https://api.deepseek.com/chat/completions'){assert.equal(d.model,'fixture-deepseek');assert.equal(d.max_tokens,1000);return js({choices:[{finish_reason:'stop',message:{content:JSON.stringify({title:'DeepSeek title',caption:'Caption'})}}],usage:{prompt_tokens:100,completion_tokens:20,total_tokens:120}})}
+  assert.equal(url,'https://api.openai.com/v1/responses');assert.equal(d.model,'fixture-openai');assert.equal(d.store,false);assert.equal(d.max_output_tokens,1000);assert.equal(d.tools,undefined);
+  return js({status:'completed',output:[{content:[{type:'output_text',text:mode==='bad'?'bad JSON':JSON.stringify({title:'Title',caption:'Caption'})}]}],...(mode==='missing'?{}:{usage:{input_tokens:mode==='over'?99999:100,output_tokens:20,total_tokens:mode==='over'?100019:120}})});
+ };
+ const post=(suffix,data,auth)=>call(e,path+suffix,{method:'POST',data,...(auth===undefined?{}:{auth})});
+ const input={provider:'openai',transcript:'private fixture transcript',language:'Indonesia'};
+ assert.equal((await post('/preview',input)).status,503);assert.equal(requests,0);
+ db.exec(readFileSync(new URL('../migrations/0007_ai_usage.sql',import.meta.url),'utf8'));
+ const status=await(await call(e,path)).json();assert.equal(status.policy.enabled,false);assert.equal(status.providers.length,2);assert.ok(!JSON.stringify(status).includes('fixture-secret'));
+ const disabled=await(await post('/preview',input)).json();assert.equal(disabled.allowed,false);
+ const q={revision:0,enabled:true,dayRequests:2,monthRequests:10,dayTokens:10000,monthTokens:100000,dayCents:100,monthCents:500,confirm:true};
+ assert.equal((await post('/policy',q)).status,200);
+ assert.equal((await post('/policy',q)).status,409);
+ assert.equal((await post('/preview',{...input,provider:'https://evil.example'})).status,400);
+ const preview=await(await post('/preview',input)).json();assert.equal(preview.allowed,true);assert.equal(requests,0);
+ assert.equal((await post('',{...input,id:'request-a',fingerprint:preview.fingerprint,confirm:false})).status,400);
+ assert.equal((await post('',{...input,transcript:'changed',id:'request-a',fingerprint:preview.fingerprint,confirm:true})).status,400);
+ assert.notEqual((await post('',{...input,id:'request-a',fingerprint:preview.fingerprint,confirm:true},wrong)).status,200);assert.equal(requests,0);
+ const payload={...input,id:'request-a',fingerprint:preview.fingerprint,confirm:true},first=await post('',payload);assert.equal(first.status,200);const result=await first.json();assert.equal(result.title,'Title');assert.equal(result.usage.tokens,120);assert.equal(result.usage.micros,140);
+ assert.equal((await(await post('',payload)).json()).replayed,true);assert.equal(requests,1);
+ const secondInput={...input,provider:'deepseek'},secondPreview=await(await post('/preview',secondInput)).json();
+ const second=await post('',{...secondInput,id:'request-b',fingerprint:secondPreview.fingerprint,confirm:true});assert.equal(second.status,200);assert.equal((await second.json()).title,'DeepSeek title');assert.equal(requests,2);
+ assert.equal((await post('',{...input,id:'request-c',fingerprint:preview.fingerprint,confirm:true})).status,409);assert.equal(requests,2);
+ assert.ok(!JSON.stringify(db.prepare('SELECT * FROM ai_usage').all()).includes(input.transcript));
+ assert.equal((await post('/policy',{...q,revision:1,dayRequests:10})).status,200);
+ const pre=await(await post('/preview',input)).json();
+ mode='missing';const unknown={...input,id:'request-unknown',fingerprint:pre.fingerprint,confirm:true};
+ assert.equal((await post('',unknown)).status,502);assert.equal((await post('',unknown)).status,409);assert.equal(requests,3);
+ const saved=db.prepare("SELECT * FROM ai_usage WHERE id='request-unknown'").get();assert.equal(saved.state,'unknown');assert.equal(saved.tokens,saved.reserved_tokens);assert.equal(saved.micros,saved.reserved_micros);assert.equal(saved.input_tokens,null);
+ mode='bad';assert.equal((await post('',{...unknown,id:'request-bad'})).status,502);assert.equal(db.prepare("SELECT state FROM ai_usage WHERE id='request-bad'").get().state,'failed');
+ mode='over';assert.equal((await post('',{...unknown,id:'request-over'})).status,502);assert.equal(db.prepare("SELECT reason FROM ai_usage WHERE id='request-over'").get().reason,'reservation_exceeded');
+ assert.equal((await(await post('/preview',input)).json()).allowed,false);assert.equal(requests,5);
+});
+test('AI atomic reservation prevents concurrent over-budget calls',async()=>{
+ const {e,db}=setup(),path='/api/studio/ai';db.exec(readFileSync(new URL('../migrations/0007_ai_usage.sql',import.meta.url),'utf8'));
+ Object.assign(e,{OPENAI_API_KEY:'test',OPENAI_MODEL:'fixture',OPENAI_INPUT_MICROS_PER_MILLION:'1000000',OPENAI_OUTPUT_MICROS_PER_MILLION:'1000000'});
+ let calls=0,unblock,started;const began=new Promise(r=>started=r);
+ e.PF_FETCH=async()=>{calls++;started();await new Promise(r=>unblock=r);return js({status:'completed',output:[{content:[{type:'output_text',text:'{"title":"Title","caption":"Caption"}'}]}],usage:{input_tokens:100,output_tokens:20,total_tokens:120}})};
+ const post=(s,data)=>call(e,path+s,{method:'POST',data});
+ assert.equal((await post('/policy',{revision:0,enabled:true,dayRequests:1,monthRequests:1,dayTokens:10000,monthTokens:10000,dayCents:100,monthCents:100,confirm:true})).status,200);
+ const input={transcript:'fixture',language:'Indonesia'},v=await(await post('/preview',input)).json(),payload={...input,fingerprint:v.fingerprint,confirm:true};
+ const pending=post('',{...payload,id:'concurrent-a'});await began;
+ try{assert.equal((await post('',{...payload,id:'concurrent-b'})).status,409);assert.equal((await post('',{...payload,id:'concurrent-a'})).status,409);assert.equal(calls,1)}finally{unblock()}
+ assert.equal((await pending).status,200);
+});
