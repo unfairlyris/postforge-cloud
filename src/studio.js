@@ -27,7 +27,7 @@ export async function studio(req,e,x){
  const u=new URL(req.url),p=u.pathname,method=req.method;
  if(p==='/api/studio'&&method==='GET'){
   const [ideas,templates,metadata,rules,workers,keys,prefs,yt,counts,mediaCounts,account,accounts,meta,tiktok]=await Promise.all([...['idea','template','metadata','rule','worker','key'].map(k=>list(e,x,k)),get(e,x,prefix+'prefs'),get(e,x,prefix+'youtube'),x.all(e,"SELECT platform,state,COUNT(*) AS total FROM posts GROUP BY platform,state"),x.all(e,"SELECT state,COUNT(*) AS total FROM media GROUP BY state"),x.channelBinding(e),x.accountList(e),metaSnapshot(e,x),tiktokSnapshot(e,x)]);
-  return {ideas,templates,metadata,rules,workers,keys:keys.map(({id,label,created})=>({id,label,created})),prefs:prefs||{cleanup:false,timezone:'Asia/Jakarta',dailyTarget:3},youtube:yt,account,accounts,meta,tiktok,counts,mediaCounts,storage:!!e.MEDIA,aiConfigured:aiConfigured(e),analyticsConfigured:e.ENABLE_YOUTUBE_ANALYTICS==='1',youtubeCaptionsConfigured:e.ENABLE_YOUTUBE_CAPTIONS==='1',version:'0.7.41'};
+  return {ideas,templates,metadata,rules,workers,keys:keys.map(({id,label,created})=>({id,label,created})),prefs:prefs||{cleanup:false,timezone:'Asia/Jakarta',dailyTarget:3},youtube:yt,account,accounts,meta,tiktok,counts,mediaCounts,storage:!!e.MEDIA,aiConfigured:aiConfigured(e),analyticsConfigured:e.ENABLE_YOUTUBE_ANALYTICS==='1',youtubeCaptionsConfigured:e.ENABLE_YOUTUBE_CAPTIONS==='1',version:'0.7.42'};
  }
  if(['/api/studio/schedule-policy','/api/studio/planner/missed','/api/studio/planner/import-preview'].includes(p))return schedulePolicy(req,e,x,u);
  if(p==='/api/studio/recurring'||p==='/api/studio/recurring/next')return recurringRoute(req,e,x,u);

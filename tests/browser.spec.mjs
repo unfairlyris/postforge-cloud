@@ -22,7 +22,7 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
    else if(p==='/api/studio')data={prefs:workspacePrefs,counts:[{platform:'youtube',state:'review',total:5}],mediaCounts:[{state:'approved',total:1}],version:'0.5.0',accounts:[{accountId:'legacy',title:'Default channel',connected:true},{accountId:'UC_B',title:'Second channel',connected:false}],tiktok:{configured:true,pullReady:true,accounts:[{id:'TT_A',title:'TikTok Test',connected:true,expiresAt:now+86400}]},meta:{configured:true,accounts:[{target:'instagram:456',platform:'instagram',id:'456',title:'IG Test',connected:true,verifiedAt:now}]}};
    else if(p==='/api/studio/ai'&&route.request().method()==='GET')data={ready:true,policy:aiPolicy,providers:[{id:'openai',name:'OpenAI',model:'fixture',configured:true,priced:true,pricing:'https://openai.com/api/pricing/'}],usage:{daily:{requests:aiCalls,tokens:aiCalls*120,micros:aiCalls*140},monthly:{requests:aiCalls,tokens:aiCalls*120,micros:aiCalls*140}},rows:[]};
    else if(p==='/api/studio/ai/preview')data={provider:'openai',model:'fixture',fingerprint:'mock-preview',inputCharacters:route.request().postDataJSON().transcript.length,reservedTokens:2000,maxOutput:1000,reservedMicros:3000,allowed:true};
-   else if(p==='/api/studio/ai'){const d=route.request().postDataJSON();assert.equal(d.confirm,true);assert.equal(d.fingerprint,'mock-preview');aiCalls++;data={title:'AI fixture title',caption:'AI fixture caption'};}
+   else if(p==='/api/studio/ai'){const d=route.request().postDataJSON();assert.equal(d.confirm,true);assert.equal(d.fingerprint,'mock-preview');aiCalls++;data={title:'AI fixture title',caption:'AI fixture caption',context:{platform:'youtube',template:'balanced-v1'},variants:[{title:'AI fixture title',caption:'AI fixture caption',hook:'Hook A',summary:'Summary A',hashtags:['#gaming']},{title:'Second fixture',caption:'Caption B',hook:'Hook B',summary:'Summary B',hashtags:[]}]};}
    else if(p==='/api/studio/workflows'){if(route.request().method()==='POST'){const d=route.request().postDataJSON();flows=[{id:d.id,...d.workflow,revision:d.revision+1}];data=flows[0]}else data={rows:flows,approvalReady:true,jobsReady:true,eventsReady:true,collections:[{id:'c1',name:'Highlights',path:'Highlights'},{id:'c2',name:'Gaming',path:'Highlights / Gaming'}],presets:[{id:'preset1',name:'Gaming preset',platforms:['youtube','instagram']}]}}
    else if(p==='/api/studio/workflows/jobs')data={rows:[],active:0,total:0,archiveReady:true,archived:u.searchParams.get('view')==='archive',archivedTotal:0};
    else if(p==='/api/studio/workflows/approvals')data={rows:[],pending:0,total:0};
@@ -74,6 +74,12 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  await page.locator('#aiconfirm button[type=submit]').click();
  await page.getByRole('heading',{name:'AI fixture title',exact:true}).waitFor();
  assert.equal(aiCalls,1);assert.equal(await page.locator('#aiform textarea[name=transcript]').inputValue(),'Browser AI fixture');
+ await page.locator('#aiedit input[name=title]').fill('Edited AI fixture');
+ await page.locator('[data-ext=ai-variant][data-value="1"]').click();
+ assert.equal(await page.locator('#aiedit input[name=title]').inputValue(),'Second fixture');
+ await page.locator('[data-ext=ai-variant][data-value="0"]').click();
+ assert.equal(await page.locator('#aiedit input[name=title]').inputValue(),'Edited AI fixture');
+ await page.locator('.sidebar [data-go=jobs]').click();
  await page.locator('#jobfilters select[name=status]').selectOption('review');
  await page.locator('#jobfilters button[type=submit]').click();
  await page.waitForFunction(()=>!!document.querySelector('table [data-post="p1"]'));

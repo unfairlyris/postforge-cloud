@@ -1391,3 +1391,27 @@ test('AI atomic reservation prevents concurrent over-budget calls',async()=>{
  try{assert.equal((await post('',{...payload,id:'concurrent-b'})).status,409);assert.equal((await post('',{...payload,id:'concurrent-a'})).status,409);assert.equal(calls,1)}finally{unblock()}
  assert.equal((await pending).status,200);
 });
+
+
+test('AI variants bind template, source and platform to consent; history delete retains usage and replay guard',async()=>{
+ const {e,db}=setup(),path='/api/studio/ai',now=Math.floor(Date.now()/1000);db.exec(readFileSync(new URL('../migrations/0007_ai_usage.sql',import.meta.url),'utf8'));
+ db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES('ai-media','clip.mp4',100,'approved',?,'browser')").run(now);
+ Object.assign(e,{OPENAI_API_KEY:'test',OPENAI_MODEL:'fixture',OPENAI_INPUT_MICROS_PER_MILLION:'1000000',OPENAI_OUTPUT_MICROS_PER_MILLION:'1000000'});
+ let calls=0,bad=false;
+ e.PF_FETCH=async(url,opts)=>{calls++;const p=JSON.parse(opts.body);assert.match(p.instructions,/actual gameplay/);assert.equal(JSON.parse(p.input).platform,'youtube');assert.equal(JSON.parse(p.input).sourceId,undefined);const v={title:'Title A',hook:'Hook A',caption:'Caption A',summary:'Summary A',hashtags:['#gaming']};return js({status:'completed',output:[{content:[{type:'output_text',text:JSON.stringify({variants:[v,bad?v:{...v,title:'Title B'}]})}]}],usage:{input_tokens:150,output_tokens:200,total_tokens:350}})};
+ const post=(s,data)=>call(e,path+s,{method:'POST',data});
+ assert.equal((await post('/policy',{revision:0,enabled:true,dayRequests:10,monthRequests:50,dayTokens:50000,monthTokens:500000,dayCents:100,monthCents:500,confirm:true})).status,200);
+ const input={mode:'variants',provider:'openai',transcript:'Private source transcript',language:'Indonesia',template:'gaming-v1',tone:'energetic',platform:'youtube',count:2,sourceId:'ai-media'};
+ assert.equal((await post('/preview',{...input,count:4})).status,400);assert.equal((await post('/preview',{...input,sourceId:'missing'})).status,409);
+ const v=await(await post('/preview',input)).json();assert.equal(v.context.version,1);assert.equal(calls,0);
+ const payload={...input,id:'variants-a',fingerprint:v.fingerprint,confirm:true};
+ assert.equal((await post('',{...payload,tone:'natural'})).status,400);
+ const r=await post('',payload);assert.equal(r.status,200);const result=await r.json();assert.equal(result.variants.length,2);assert.equal(result.context.sourceId,'ai-media');assert.equal(calls,1);
+ const detail=await(await call(e,path+'/history/detail?id=variants-a')).json();assert.equal(detail.result.variants[1].title,'Title B');
+ assert.equal((await(await call(e,path+'/history')).json()).rows[0].hasResult,true);
+ assert.equal((await post('/history/delete',{id:'variants-a',confirm:true})).status,200);
+ assert.equal((await(await call(e,path+'/history/detail?id=variants-a')).json()).result,null);
+ assert.equal((await post('',payload)).status,409);assert.equal(calls,1);assert.equal(db.prepare("SELECT tokens FROM ai_usage WHERE id='variants-a'").get().tokens,350);
+ bad=true;assert.equal((await post('',{...payload,id:'variants-b'})).status,502);assert.equal(calls,2);
+ assert.ok(!JSON.stringify(db.prepare('SELECT * FROM ai_usage').all()).includes(input.transcript));
+});
