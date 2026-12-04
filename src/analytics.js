@@ -34,7 +34,7 @@ async function capabilities(e,x,accounts){
  const [meta,tt,fbSchema,ttSchema]=await Promise.all([metaSnapshot(e,x),tiktokSnapshot(e,x),fbReady(e,x),ttReady(e,x)]);
  return [
   {id:'youtube',status:'supported',accounts,requiredScopes:['youtube.readonly','yt-analytics.readonly'],scopesVerified:false},
-  ...['instagram','facebook'].map(id=>({id,status:id==='facebook'&&fbSchema&&fbConfigured(e)?'supported':id==='facebook'?'disabled':'not_implemented',configured:meta.configured,accounts:meta.accounts.filter(a=>a.platform===id).map(a=>({accountId:a.id,title:a.title,connected:a.connected,target:a.target,analysisTask:a.analysisTask})),requiredScopes:id==='instagram'?['instagram_manage_insights','instagram_basic','pages_read_engagement']:fbScopes,scopesVerified:false,reason:id==='instagram'?'Credential Insights belum terverifikasi.':'Memerlukan migration 0010, ENABLE_FACEBOOK_ANALYTICS=1, Graph v27.0, izin dan tugas ANALYZE.'})),
+  ...['instagram','facebook'].map(id=>({id,status:id==='facebook'&&fbSchema&&fbConfigured(e)?'supported':id==='facebook'?'disabled':'not_implemented',configured:meta.configured,accounts:meta.accounts.filter(a=>a.platform===id).map(a=>({accountId:a.id,title:a.title,connected:a.connected,target:a.target,analysisTask:a.analysisTask})),requiredScopes:id==='instagram'?['instagram_manage_insights','instagram_basic','pages_read_engagement']:fbScopes,scopesVerified:false,reason:id==='instagram'?'Instagram Insights belum tersedia: vault publishing menyimpan Page token, bukan credential Insights yang terverifikasi.':'Memerlukan migration 0010, ENABLE_FACEBOOK_ANALYTICS=1, Graph v27.0, izin dan tugas ANALYZE.'})),
   {id:'tiktok',status:ttSchema&&ttConfigured(e)?'supported':'disabled',configured:tt.configured,accounts:tt.accounts.map(a=>({accountId:a.id,title:a.title,connected:a.connected,analyticsScope:a.analyticsScope,analyticsTokenActive:a.analyticsTokenActive})),requiredScopes:['video.list','video.upload','user.info.basic'],scopesVerified:false,reason:'Memerlukan migration 0011, ENABLE_TIKTOK_ANALYTICS=1, izin video.list eksplisit dan ID video publik yang cocok dengan receipt.'}
  ];
 }
@@ -135,8 +135,8 @@ export async function analyticsRoute(req,e,x,u){
   return {rows:rows.slice(0,20).map(publicSnapshot),offset,hasMore:rows.length>20,connected:true};
  }
  if(method==='GET'&&p==='/api/studio/analytics/detail'){
-  const id=u.searchParams.get('id');if(!valid(id))throw x.error('ID invalid.');
-  const row=await x.one(e,"SELECT * FROM analytics_snapshots WHERE id=? AND platform=? AND created>? AND COALESCE(reason,'')!='disconnected' AND EXISTS(SELECT 1 FROM oauth WHERE key=CASE WHEN analytics_snapshots.platform='facebook' THEN 'meta:facebook:'||analytics_snapshots.account_id WHEN analytics_snapshots.platform='tiktok' THEN 'tiktok:'||analytics_snapshots.account_id WHEN analytics_snapshots.account_id='legacy' THEN 'youtube' ELSE 'youtube:'||analytics_snapshots.account_id END)",id,platform,t-retention);
+  const id=u.searchParams.get('id'),account=u.searchParams.get('accountId');if(!valid(id)||account!==null&&!validAccount(account,platform))throw x.error('ID/akun invalid.');
+  const row=await x.one(e,"SELECT * FROM analytics_snapshots WHERE id=? AND platform=? AND (? IS NULL OR account_id=?) AND created>? AND COALESCE(reason,'')!='disconnected' AND EXISTS(SELECT 1 FROM oauth WHERE key=CASE WHEN analytics_snapshots.platform='facebook' THEN 'meta:facebook:'||analytics_snapshots.account_id WHEN analytics_snapshots.platform='tiktok' THEN 'tiktok:'||analytics_snapshots.account_id WHEN analytics_snapshots.account_id='legacy' THEN 'youtube' ELSE 'youtube:'||analytics_snapshots.account_id END)",id,platform,account,account,t-retention);
   if(!row)throw x.error('Snapshot tidak tersedia.',404);return publicSnapshot(row);
  }
  if(method==='GET'&&p==='/api/studio/analytics/videos'){

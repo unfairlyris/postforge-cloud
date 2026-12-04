@@ -58,3 +58,6 @@ At commit ac0d69b4c9321a4e0512124c76c86e2bb75d34d0: 35/35 Node tests, 9/9 Python
 
 
 0.7.48 4/4 CI green at 09354b5af11b281277e47cb07554159b0144c140 (62 Node, Linux 17). 0.7.49 adds TikTok mocked public ID/receipt and token fence tests; exact SHA CI required.
+
+
+0.7.49 4/4 CI green at 6be5bca212f377415889b50a26973dbe50e6ad5a (63 Node, 17 Linux Python). 0.7.50 adds explicit account detail isolation and unsupported Instagram Chromium path; exact SHA CI required.

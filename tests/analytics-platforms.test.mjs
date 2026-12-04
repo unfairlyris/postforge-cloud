@@ -80,6 +80,7 @@ test('Facebook Reel refresh uses shared accounting, local evidence and verified 
  assert.equal((await call('',payload)).cached,true);assert.equal(calls,4);
  assert.equal((await call('/history?platform=facebook&accountId=123')).rows.length,1);
  await assert.rejects(call('/detail?id='+snap.id),err=>err.status===404);
+ await assert.rejects(call('/detail?platform=facebook&id='+snap.id+'&accountId=999'),err=>err.status===404);
  db.prepare("UPDATE oauth SET value=? WHERE key='meta:facebook:123'").run(JSON.stringify({id:'123',pageId:'123',token:'new-token'}));
  await assert.rejects(call('/detail?platform=facebook&id='+snap.id),err=>err.status===404);
  await assert.rejects(call('',payload),err=>err.status===429);
@@ -119,7 +120,8 @@ test('TikTok analytics verifies exact public int64 ID against completed receipt 
  const snap=await call('',payload);assert.equal(snap.remoteId,id);assert.equal(snap.data.metrics[0].value,'0');assert.equal(snap.data.metrics[2].value,null);assert.equal(snap.data.status,'partial');assert.equal(calls,3);
  assert.equal((await call('',payload)).cached,true);assert.equal(calls,3);
  assert.equal((await call('/history?platform=tiktok&accountId=TT_A')).rows.length,1);
- assert.equal((await call('/detail?platform=tiktok&id='+snap.id)).id,snap.id);
+ assert.equal((await call('/detail?platform=tiktok&id='+snap.id+'&accountId=TT_A')).id,snap.id);
+ await assert.rejects(call('/detail?platform=tiktok&id='+snap.id+'&accountId=OTHER'),err=>err.status===404);
  token.token='rotated';save();await assert.rejects(call('/detail?platform=tiktok&id='+snap.id),err=>err.status===404);
  await assert.rejects(call('',payload),err=>err.status===429);
  const age=()=>db.prepare('UPDATE analytics_snapshots SET created=?').run(now-61);
