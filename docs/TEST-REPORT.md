@@ -46,3 +46,6 @@ At commit ac0d69b4c9321a4e0512124c76c86e2bb75d34d0: 35/35 Node tests, 9/9 Python
 
 
 0.7.44 all four CI checks passed (58 Node and 17 Python each OS). 0.7.45 adds mock analytics snapshots regression; exact SHA CI required.
+
+
+0.7.45 navigation VM regression detected a removed youtubeStats panel reference in settings preferences. 0.7.46 replaces it with navigation to the existing Analytics page; no duplicate panel. Recheck CI on exact SHA.
