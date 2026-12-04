@@ -1454,3 +1454,40 @@ test('AI durable prompt revisions and batch snapshots: no duplicate charges, can
  assert.ok(!db.prepare("SELECT value FROM settings WHERE key='studio:ai-batch:batch-1'").get().value.includes('Source batch-a'));
  assert.equal(calls,1);
 });
+
+
+test('YouTube analytics snapshots are scoped, nullable, cached, bounded and removed on disconnect',async()=>{
+ const {e,db}=setup(),path='/api/studio/analytics',now=Math.floor(Date.now()/1000);e.ENABLE_YOUTUBE_ANALYTICS='1';
+ const connect=async(mode='legacy',accountId='legacy')=>{const r=await call(e,'/api/oauth/start',{method:'POST',data:{mode,accountId}});assert.equal(r.status,200);return call(e,'/api/oauth/callback?code=mock&state='+new URL((await r.json()).url).searchParams.get('state'))};
+ const post=data=>call(e,path,{method:'POST',data});
+ assert.equal((await(await call(e,path)).json()).ready,false);assert.equal((await post({confirm:true})).status,503);
+ db.exec(readFileSync(new URL('../migrations/0008_analytics_snapshots.sql',import.meta.url),'utf8'));
+ let reports=0,lifetime=0;
+ try{
+  ytChannel='UC_mock_channel';assert.equal((await connect()).status,303);ytChannel='UC_second';assert.equal((await connect('add')).status,303);
+  for(const id of ['analytics-a','analytics-b'])db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES(?,?,?,?,?,?)").run(id,id+'.mp4',100,'approved',now,'browser');
+  const insert=db.prepare("INSERT INTO posts(id,media_id,platform,title,caption,privacy,due,state,remote_id,updated) VALUES(?,?,'youtube','Clip','','private',?,'published',?,?)");
+  insert.run('analytics-post-a','analytics-a',now,'vidA',now);insert.run('analytics-post-b','analytics-b',now,'vidB',now);
+  db.prepare("INSERT INTO settings(key,value) VALUES(?,?)").run('studio:post-account:analytics-post-b','UC_second');
+  e.PF_FETCH=async(url,opts)=>{
+   const u=new URL(url);
+   if(u.hostname==='youtubeanalytics.googleapis.com'){reports++;assert.equal(u.searchParams.get('ids'),'channel==MINE');const filter=u.searchParams.get('filters');if(filter)assert.equal(filter,'video==vidB');return js({columnHeaders:['day','views','estimatedMinutesWatched','averageViewDuration','averageViewPercentage','subscribersGained'].map(name=>({name})),rows:[[u.searchParams.get('startDate'),0,12,30,80,1]]})}
+   if(u.pathname==='/youtube/v3/channels'&&u.searchParams.get('part')==='snippet,statistics'){lifetime++;return js({items:[{id:ytChannel,snippet:{title:'Fixture'},statistics:{hiddenSubscriberCount:true,viewCount:'123'}}]})}
+   if(u.pathname==='/youtube/v3/videos'){const id=u.searchParams.get('id');return js({items:[{id,snippet:{channelId:ytChannel,title:'Video fixture'},statistics:{viewCount:'42'},status:{privacyStatus:'private'}}]})}
+   return globalThis.fetch(url,opts);
+  };
+  assert.equal((await post({accountId:'UC_second',scope:'video',remoteId:'vidA',days:7,confirm:true})).status,409);assert.equal(reports,0);
+  assert.equal((await post({accountId:'UC_second',days:7})).status,400);
+  const payload={accountId:'UC_second',scope:'video',remoteId:'vidB',days:7,confirm:true};
+  const r=await post(payload);assert.equal(r.status,200);const snap=await r.json();assert.equal(snap.channelId,'UC_second');assert.equal(snap.data.rows.length,7);assert.equal(snap.data.rows[0][1],0);assert.equal(snap.data.rows[1][1],null);assert.equal(snap.data.status,'partial');assert.equal(snap.data.timezone,'America/Los_Angeles');assert.equal(reports,1);
+  assert.equal((await(await post(payload)).json()).cached,true);assert.equal(reports,1);
+  assert.equal((await post({...payload,scope:'channel'})).status,429);
+  assert.equal((await(await call(e,path+'/history?accountId=legacy')).json()).rows.length,0);
+  assert.equal((await(await call(e,path+'/history?accountId=UC_second')).json()).rows.length,1);
+  assert.equal((await call(e,path+'/detail?id='+snap.id,{auth:null})).status,401);
+  ytChannel='UC_mock_channel';const live=await post({accountId:'legacy',scope:'lifetime',confirm:true});assert.equal(live.status,200);const stats=await live.json();assert.equal(stats.data.channel.subscribers,null);assert.equal(stats.data.videos[0].views,'42');assert.equal(stats.data.videos[0].likes,null);assert.equal(lifetime,1);
+  db.prepare("UPDATE analytics_snapshots SET created=? WHERE id=?").run(now-31*86400,stats.id);assert.equal((await call(e,path+'/detail?id='+stats.id)).status,404);
+  assert.equal((await call(e,'/api/oauth/disconnect',{method:'POST',data:{accountId:'UC_second'}})).status,200);assert.equal((await call(e,path+'/detail?id='+snap.id)).status,404);assert.equal(db.prepare("SELECT COUNT(*) n FROM analytics_snapshots WHERE account_id='UC_second' AND data_json IS NOT NULL").get().n,0);
+  assert.equal(db.prepare("SELECT reason FROM analytics_snapshots WHERE id=?").get(snap.id).reason,'disconnected');
+ }finally{ytChannel='UC_mock_channel'}
+});

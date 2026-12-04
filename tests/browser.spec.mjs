@@ -20,6 +20,9 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
    if(p==='/api/state')data={posts:[post,ig,tt],media:[media,freshMedia],audit:[],storageEnabled:true,storageUsed:100,storageLimit:1000,fileLimit:80000000,paused:true};
    else if(p==='/api/studio'&&route.request().method()==='POST'){const d=route.request().postDataJSON();if(d.kind==='prefs')workspacePrefs={timezone:d.timezone,dailyTarget:d.dailyTarget,cleanup:d.cleanup};data={ok:true}}
    else if(p==='/api/studio')data={prefs:workspacePrefs,metadata:[{id:'m1',transcript:'Fixture media transcript'}],counts:[{platform:'youtube',state:'review',total:5}],mediaCounts:[{state:'approved',total:1}],version:'0.5.0',accounts:[{accountId:'legacy',title:'Default channel',connected:true},{accountId:'UC_B',title:'Second channel',connected:false}],tiktok:{configured:true,pullReady:true,accounts:[{id:'TT_A',title:'TikTok Test',connected:true,expiresAt:now+86400}]},meta:{configured:true,accounts:[{target:'instagram:456',platform:'instagram',id:'456',title:'IG Test',connected:true,verifiedAt:now}]}};
+   else if(p==='/api/studio/analytics'&&route.request().method()==='GET')data={ready:true,enabled:true,accounts:[{accountId:'legacy',title:'Default channel',connected:true},{accountId:'UC_B',title:'Second channel',connected:false}]};
+   else if(p==='/api/studio/analytics/videos')data={rows:[{remote_id:'video-fixture',post_id:'p1'}]};
+   else if(p==='/api/studio/analytics'){const d=route.request().postDataJSON();assert.equal(d.confirm,true);data={id:'snapshot-fixture',accountId:d.accountId,channelId:'UC_fixture',scope:d.scope,startDate:'2026-11-01',endDate:'2026-11-07',fetchedAt:now,data:{source:'youtube_analytics',status:'partial',returnedDays:1,availableThrough:'2026-11-01',columns:['day','views'],rows:[['2026-11-01',0],['2026-11-02',null]]}}}
    else if(p==='/api/studio/ai'&&route.request().method()==='GET')data={ready:true,policy:aiPolicy,customTemplates:customPrompts,templates:[{id:'balanced-v1',name:'Balanced',version:1,tone:'natural'},...customPrompts.filter(r=>!r.archived).map(r=>({id:'custom-'+r.id+'-v'+r.revision,name:r.versions.at(-1).name,version:r.revision,tone:r.versions.at(-1).tone}))],batches,providers:[{id:'openai',name:'OpenAI',model:'fixture',configured:true,priced:true,pricing:'https://openai.com/api/pricing/'}],usage:{daily:{requests:aiCalls,tokens:aiCalls*120,micros:aiCalls*140},monthly:{requests:aiCalls,tokens:aiCalls*120,micros:aiCalls*140}},rows:[]};
    else if(p==='/api/studio/ai/templates'){const d=route.request().postDataJSON();const old=customPrompts.find(r=>r.id===d.id);data={id:d.id,revision:d.revision+1,archived:false,versions:[...(old?.versions||[]),{version:d.revision+1,name:d.name,tone:d.tone,guidance:d.guidance,created:now}]};customPrompts=customPrompts.filter(r=>r.id!==d.id).concat(data)}
    else if(p==='/api/studio/ai/batches'){const d=route.request().postDataJSON();if(d.action==='cancel'){const b=batches.find(v=>v.id===d.id);assert.equal(d.revision,b.revision);b.revision++;for(const i of b.items)if(i.state==='pending')i.state='cancelled';data=b}else{data={id:d.id,revision:1,created:now,items:d.ids.map(id=>({id,name:'clip.mp4',requestId:'aib-fixture-'+id,state:'pending'}))};batches.push(data)}}
@@ -68,6 +71,13 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  await page.goto('https://postforge.test/');
  await page.getByRole('heading',{name:'Command Center',exact:true}).waitFor();
  for(const id of pages){await page.locator('.sidebar [data-go="'+id+'"]').click();await page.locator('.sidebar [data-go="'+id+'"][aria-current="page"]').waitFor();}
+ await page.locator('.sidebar [data-go=analytics]').click();
+ await page.locator('#analyticsform button[type=submit]:enabled').waitFor();
+ await page.locator('#analyticsform select[name=days]').selectOption('7');
+ await page.locator('#analyticsform input[name=confirm]').check();
+ await page.locator('#analyticsform button[type=submit]').click();
+ await page.getByRole('heading',{name:'Laporan periode',exact:true}).waitFor();
+ assert.match(await page.locator('#analyticsform').innerText(),/Pacific Time/);
  await page.locator('.sidebar [data-go=ai]').click();
  await page.locator('#aiform select[name=provider] option[value=openai]').waitFor({state:'attached'});
  await page.locator('#aiform textarea[name=transcript]').fill('Browser AI fixture');

@@ -1,3 +1,4 @@
+import {analyticsRoute} from './analytics.js';
 import {aiRoute,aiConfigured} from './ai.js';
 import {schedulePolicy} from './schedule-policy.js';
 import {recurringRoute} from './recurring.js';
@@ -27,7 +28,7 @@ export async function studio(req,e,x){
  const u=new URL(req.url),p=u.pathname,method=req.method;
  if(p==='/api/studio'&&method==='GET'){
   const [ideas,templates,metadata,rules,workers,keys,prefs,yt,counts,mediaCounts,account,accounts,meta,tiktok]=await Promise.all([...['idea','template','metadata','rule','worker','key'].map(k=>list(e,x,k)),get(e,x,prefix+'prefs'),get(e,x,prefix+'youtube'),x.all(e,"SELECT platform,state,COUNT(*) AS total FROM posts GROUP BY platform,state"),x.all(e,"SELECT state,COUNT(*) AS total FROM media GROUP BY state"),x.channelBinding(e),x.accountList(e),metaSnapshot(e,x),tiktokSnapshot(e,x)]);
-  return {ideas,templates,metadata,rules,workers,keys:keys.map(({id,label,created})=>({id,label,created})),prefs:prefs||{cleanup:false,timezone:'Asia/Jakarta',dailyTarget:3},youtube:yt,account,accounts,meta,tiktok,counts,mediaCounts,storage:!!e.MEDIA,aiConfigured:aiConfigured(e),analyticsConfigured:e.ENABLE_YOUTUBE_ANALYTICS==='1',youtubeCaptionsConfigured:e.ENABLE_YOUTUBE_CAPTIONS==='1',version:'0.7.44'};
+  return {ideas,templates,metadata,rules,workers,keys:keys.map(({id,label,created})=>({id,label,created})),prefs:prefs||{cleanup:false,timezone:'Asia/Jakarta',dailyTarget:3},youtube:yt&&Number.isFinite(yt.at)&&yt.at>x.now()-30*86400&&accounts.find(a=>a.accountId==='legacy')?.connected?yt:null,account,accounts,meta,tiktok,counts,mediaCounts,storage:!!e.MEDIA,aiConfigured:aiConfigured(e),analyticsConfigured:e.ENABLE_YOUTUBE_ANALYTICS==='1',youtubeCaptionsConfigured:e.ENABLE_YOUTUBE_CAPTIONS==='1',version:'0.7.45'};
  }
  if(['/api/studio/schedule-policy','/api/studio/planner/missed','/api/studio/planner/import-preview'].includes(p))return schedulePolicy(req,e,x,u);
  if(p==='/api/studio/recurring'||p==='/api/studio/recurring/next')return recurringRoute(req,e,x,u);
@@ -40,15 +41,7 @@ export async function studio(req,e,x){
  if(['/api/studio/account/pause','/api/studio/job/preupload','/api/studio/job/history','/api/studio/job/subtitle'].includes(p))return publishingRoute(req,e,x,u);
  if(p==='/api/studio/account/verify'&&method==='POST'){const d=await x.body(req);const {account}=await x.accountAccess(e,d.accountId||'legacy',true);return account;}
  if(p==='/api/studio/ai'||p.startsWith('/api/studio/ai/'))return aiRoute(req,e,x,u);
- if(p==='/api/studio/analytics'&&method==='POST'){
-  if(e.ENABLE_YOUTUBE_ANALYTICS!=='1')throw x.error('Aktifkan Analytics API dan scope pada runtime, lalu reconnect.',503);
-  const d=await x.body(req);const days=[7,30,90].includes(d.days)?d.days:30;
-  const end=new Date((x.now()-86400)*1000),start=new Date(end.getTime()-(days-1)*86400000);
-  const params=new URLSearchParams({ids:'channel==MINE',startDate:start.toISOString().slice(0,10),endDate:end.toISOString().slice(0,10),metrics:'views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,subscribersGained',dimensions:'day',sort:'day'});
-  const token=await x.accessToken(e),r=await fetch('https://youtubeanalytics.googleapis.com/v2/reports?'+params,{headers:{Authorization:'Bearer '+token},redirect:'error'});
-  if(!r.ok)throw x.error('YouTube Analytics gagal ('+r.status+'). Pastikan API aktif dan reconnect dengan scope Analytics.',502);
-  const result=await r.json();return {startDate:params.get('startDate'),endDate:params.get('endDate'),columns:(result.columnHeaders||[]).map(c=>c.name),rows:result.rows||[]};
- }
+ if(p==='/api/studio/analytics'||p.startsWith('/api/studio/analytics/')||p==='/api/studio/youtube')return analyticsRoute(req,e,x,u);
  if(p==='/api/studio/bulk'&&method==='POST')return bulk(req,e,x);
  if(p==='/api/studio/rules/run'&&method==='POST'){const d=await x.body(req);if(d.confirm!==true||!keyOK(d.id))throw x.error('Konfirmasi rule wajib.');return runRules(e,x,d.id);}
  if(p==='/api/studio/backup'&&method==='GET')return backup(e,x,Math.max(0,Math.min(10000,parseInt(u.searchParams.get('page')||'0',10)||0)));
@@ -56,14 +49,6 @@ export async function studio(req,e,x){
  if(p==='/api/studio/history'&&method==='GET'){
   const page=Math.max(0,Math.min(10000,Number.parseInt(u.searchParams.get('page')||'0',10)||0)),limit=50;
   return {page,limit,posts:await x.all(e,"SELECT id,media_id,platform,title,caption,privacy,due,state,remote_id,offset,error,updated,attempts,next_try FROM posts ORDER BY updated DESC,id LIMIT ? OFFSET ?",limit,page*limit),media:await x.all(e,"SELECT id,name,size,state,created,source FROM media ORDER BY created DESC,id LIMIT ? OFFSET ?",limit,page*limit),audit:await x.all(e,"SELECT at,action,ref FROM audit ORDER BY id DESC LIMIT ? OFFSET ?",limit,page*limit)};
- }
- if(p==='/api/studio/youtube'&&method==='POST'){
-  const token=await x.accessToken(e);const api=async(path)=>{const r=await fetch('https://www.googleapis.com/youtube/v3/'+path,{headers:{Authorization:'Bearer '+token},redirect:'error'});if(!r.ok)throw x.error('YouTube API menolak permintaan ('+r.status+'). Periksa koneksi dan izin.',502);return r.json()};
-  const c=await api('channels?part=snippet,statistics&mine=true');const channel=c.items?.[0];if(!channel)throw x.error('Channel YouTube tidak ditemukan.',404);
-  const ids=await x.all(e,"SELECT DISTINCT remote_id FROM posts WHERE platform='youtube' AND remote_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM settings WHERE key='studio:post-account:'||posts.id) ORDER BY updated DESC LIMIT 50");
-  const videos=ids.length?(await api('videos?part=snippet,statistics,status&id='+encodeURIComponent(ids.map(v=>v.remote_id).join(',')))).items||[]:[];
-  const snapshot={at:x.now(),channel:{id:channel.id,title:channel.snippet?.title,subscribers:metric(channel.statistics?.subscriberCount),views:metric(channel.statistics?.viewCount)},videos:videos.map(v=>({id:v.id,title:v.snippet?.title,privacy:v.status?.privacyStatus,views:metric(v.statistics?.viewCount),likes:metric(v.statistics?.likeCount),comments:metric(v.statistics?.commentCount)}))};
-  await put(e,x,prefix+'youtube',snapshot);return snapshot;
  }
  if(p!=='/api/studio' || method!=='POST')throw x.error('Not found.',404);
  const d=await x.body(req);
