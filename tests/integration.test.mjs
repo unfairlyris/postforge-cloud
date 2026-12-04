@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import worker,{range,validateSchedule} from '../src/index.js';
-import {workflowJobTick,workflowTick} from '../src/workflows.js';
+import {workflowJobTick,workflowTick,workflowEventTick} from '../src/workflows.js';
 const origin='https://postforge-test.workers.dev',team='test.cloudflareaccess.com';
 const base64=x=>Buffer.from(x).toString('base64url');
 const pair=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
@@ -1228,4 +1228,45 @@ test('workflow advanced actions reuse presets, review notification and recurring
  db.prepare("DELETE FROM settings WHERE key='studio:preset:p1'").run();
  const blocked=await(await run('advanced','adv-d',true)).json();assert.equal(blocked.results[0].reason,'preset_invalid_or_unavailable');
  assert.equal((await run('advanced','adv-d',false)).status,409);assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,1);assert.equal(db.prepare("SELECT COUNT(*) n FROM audit WHERE action='workflow_review_requested'").get().n,1);
+});
+
+
+test('transactional workflow event outbox: trusted transitions, approval wait, revision fencing and atomic handoff',async()=>{
+ const {e,db}=setup(),now=Math.floor(Date.now()/1000),path='/api/studio/workflows';let clock=now+10;
+ const post=(suffix,data)=>call(e,path+suffix,{method:'POST',data}),save=(id,w,revision=0)=>post('',{action:'save',id,revision,confirm:true,workflow:w});
+ const base={name:'Events',enabled:true,trigger:'media_approved',nodes:[{id:'d',kind:'draft',platform:'youtube',caption:'Private'}]};
+ assert.equal((await save('event',base)).status,503);
+ for(const n of ['0004_workflow_jobs','0005_workflow_archives','0006_workflow_events'])db.exec(readFileSync(new URL('../migrations/'+n+'.sql',import.meta.url),'utf8'));
+ assert.equal((await save('event',base)).status,200);
+ assert.equal((await save('upload',{...base,trigger:'media_uploaded',nodes:[{id:'d',kind:'draft',platform:'instagram',caption:''}]})).status,200);
+ assert.equal((await save('agent',{...base,trigger:'agent_receipt',nodes:[{id:'d',kind:'draft',platform:'facebook',caption:''}]})).status,200);
+ const insert=(id,source,ref)=>db.prepare("INSERT INTO media(id,name,size,state,created,source,source_ref) VALUES(?,?,100,'uploading',?,?,?)").run(id,id+'.mp4',now,source,ref);
+ const state=(id,s)=>db.prepare("UPDATE media SET state=? WHERE id=?").run(s,id);
+ const count=()=>db.prepare('SELECT COUNT(*) n FROM workflow_events').get().n;
+ const x={now:()=>clock,id:()=>crypto.randomUUID(),one:(e,q,...a)=>e.DB.prepare(q).bind(...a).first(),all:async(e,q,...a)=>(await e.DB.prepare(q).bind(...a).all()).results,run:(e,q,...a)=>e.DB.prepare(q).bind(...a).run(),error:(message,status=400)=>Object.assign(Error(message),{status})};
+ insert('ev-a','openshorts','agent:fixture:'+'a'.repeat(64));insert('ev-b','browser','browser:'+ 'b'.repeat(64));
+ db.exec('BEGIN');state('ev-a','review');assert.equal(count(),2);db.exec('ROLLBACK');assert.equal(count(),0);
+ state('ev-a','review');state('ev-b','review');assert.equal(count(),3);
+ db.prepare("UPDATE settings SET value='0' WHERE key='paused'").run();
+ await workflowEventTick(e,x);assert.equal(db.prepare('SELECT COUNT(*) n FROM workflow_jobs').get().n,0);
+ assert.equal((await post('/run',{id:'event',mediaId:'ev-a',dryRun:false,confirm:true})).status,409);
+ assert.equal((await post('/jobs',{action:'enqueue',id:'evt-1',workflowId:'event',revision:1,mediaId:'ev-a',confirm:true})).status,400);
+ assert.equal((await call(e,'/api/review',{method:'POST',data:{id:'ev-a',state:'approved'}})).status,200);assert.equal(count(),4);
+ db.prepare("UPDATE settings SET value='1' WHERE key='paused'").run();await workflowEventTick(e,x);assert.equal(db.prepare('SELECT COUNT(*) n FROM workflow_jobs').get().n,0);
+ db.prepare("UPDATE settings SET value='0' WHERE key='paused'").run();clock+=301;
+ for(let i=0;i<4;i++){await workflowEventTick(e,x);await workflowJobTick(e,x);}
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM workflow_events WHERE state='dispatched'").get().n,3);
+ assert.deepEqual(db.prepare("SELECT platform,state,privacy FROM posts WHERE media_id='ev-a' ORDER BY platform").all().map(r=>[r.platform,r.state,r.privacy]),[['facebook','draft','private'],['instagram','draft','private'],['youtube','draft','private']]);
+ await workflowEventTick(e,x);await workflowJobTick(e,x);assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,3);
+ state('ev-a','rejected');state('ev-a','approved');assert.equal(count(),4);
+ assert.equal((await save('upload',{...base,name:'Edited upload',trigger:'media_uploaded'},1)).status,200);
+ state('ev-b','approved');clock+=301;
+ for(let i=0;i<2;i++){await workflowEventTick(e,x);await workflowJobTick(e,x);}
+ assert.equal(db.prepare("SELECT reason FROM workflow_events WHERE media_id='ev-b' AND event_type='media_uploaded'").get().reason,'workflow_changed');
+ const jobs=await(await call(e,path+'/jobs')).json();assert.equal(jobs.events.ready,true);assert.ok(jobs.events.rows.some(v=>v.state==='skipped'));assert.ok(jobs.rows.some(v=>v.eventId&&v.automatic));
+ const mut={...base,nodes:[{id:'tag',kind:'set_metadata',value:'event-tag'}],graph:{entry:'tag',edges:[]}};
+ assert.equal((await save('event-tag',mut)).status,200);
+ insert('ev-c','browser','browser:'+ 'c'.repeat(64));state('ev-c','review');state('ev-c','approved');
+ for(let i=0;i<3;i++){await workflowEventTick(e,x);await workflowJobTick(e,x);}
+ assert.equal(JSON.parse(db.prepare("SELECT value FROM settings WHERE key='studio:metadata:ev-c'").get().value).tags,'event-tag');
 });
