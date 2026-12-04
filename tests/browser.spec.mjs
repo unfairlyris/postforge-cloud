@@ -118,7 +118,7 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  await page.locator('#aiform select[name=provider] option[value=openai]').waitFor({state:'attached'});
  await page.getByRole('button',{name:'Audit usage',exact:true}).click();
  await page.locator('#aiauditform input[name=observedTokens]').fill('100');await page.locator('#aiauditform input[name=observedMicros]').fill('200');await page.locator('#aiauditform input[name=evidenceRef]').fill('fixture-record');await page.locator('#aiauditform input[name=confirm]').check();await page.locator('#aiauditform button[type=submit]').click();
- await page.locator('#aiauditform').waitFor({state:'detached'});assert.equal(aiCalls,0);assert.equal(auditRow.tokens,150);
+ await page.locator('#aiauditform').waitFor({state:'hidden'});assert.equal(await page.locator('#modal').evaluate(el=>el.open),false);assert.equal(aiCalls,0);assert.equal(auditRow.tokens,150);assert.equal(auditRow.reconcilable,false);
  await page.locator('#aiform textarea[name=transcript]').fill('Browser AI fixture');
  await page.locator('#aiform button[type=submit]').click();
  await page.locator('#aiconfirm').waitFor();assert.equal(aiCalls,0);

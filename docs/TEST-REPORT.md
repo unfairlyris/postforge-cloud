@@ -70,3 +70,6 @@ At commit ac0d69b4c9321a4e0512124c76c86e2bb75d34d0: 35/35 Node tests, 9/9 Python
 
 
 0.7.52 exact SHA 2ff15009cc575ed2df2c0ce3abd56e3677f1d18c all 4 CI green (67 Node, 17 Linux Python). 0.7.53 adds reconciliation transaction/owner guards and browser test; exact SHA CI required.
+
+
+0.7.53 original SHA 15c5fe81d0c3bf0dc7285ce03edc17b750901552 backend 68/68, Linux 17/17, Windows and Workers green; browser failed waiting for detached audit form although dialog closed and form hidden. Corrected test to assert hidden, dialog closed, reconciliation completed, unchanged charge and zero provider calls; application unchanged. Exact new SHA CI required.
