@@ -1,5 +1,5 @@
 import {localCancelGuard} from './schedule-policy.js';
-import {workflowRoute,workflowTick,workflowJobTick,workflowEventTick} from './workflows.js';
+import {workflowRoute,workflowTick,workflowJobTick,workflowEventTick,expireApprovals} from './workflows.js';
 import {agentOwner,agentHeartbeat,ingestIdentity} from './worker-agents.js';
 import {assetRoute,agentSidecar} from './assets.js';
 import {uploadRoute} from './uploads.js';
@@ -7,7 +7,6 @@ import {limitGuard,wibStart} from './monitor.js';
 import {tiktokRoute,tiktokJob,tiktokMedia} from './tiktok.js';
 import {metaRoute,metaJob} from './meta.js';
 import {uploadStatus,remoteSchedule,retryPlan,providerError,LEAD_SECONDS} from './publishing.js';
-import {runRules} from './operations.js';
 import {studio,heartbeat,external} from './studio.js';
 import {draftRoute} from './drafts.js';
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -178,10 +177,11 @@ async function yt(e,p){const preupload=await setting(e,'studio:preupload:'+p.id)
   if(r.ok){await finish(r);return;}if([404,410].includes(r.status)){await run(e,"UPDATE posts SET state='review',error=?,updated=? WHERE id=? AND lease=?",'Sesi upload kedaluwarsa. Cek YouTube Studio sebelum rekonsiliasi; tidak diulang otomatis.',now(),p.id,p.lease);return;}if(r.status!==308)throw await providerError(r,'Upload session perlu diperiksa');const end=/^bytes=0-(\d+)$/.exec(r.headers.get('range')||'');const start=end?Number(end[1])+1:0;if(start>=m.size)throw error('Offset YouTube invalid.',502);const length=Math.min(4*1024*1024,m.size-start);const o=await e.MEDIA.get(m.id,{range:{offset:start,length}});if(!o)throw error('Media hilang.',502);r=await (e.PF_FETCH||fetch)(session,{method:'PUT',headers:{...auth,'content-type':'video/mp4','content-range':`bytes ${start}-${start+length-1}/${m.size}`},body:await o.arrayBuffer(),redirect:'manual'});if(r.ok){await finish(r);return;}if([404,410].includes(r.status)){await run(e,"UPDATE posts SET state='review',error=?,updated=? WHERE id=? AND lease=?",'Sesi upload kedaluwarsa. Cek YouTube Studio sebelum rekonsiliasi; tidak diulang otomatis.',now(),p.id,p.lease);return;}if(r.status!==308)throw await providerError(r,'Upload chunk gagal');const ack=/^bytes=0-(\d+)$/.exec(r.headers.get('range')||'');const offset=ack?Number(ack[1])+1:0;if(offset<start||offset>start+length||offset>=m.size)throw error('Offset server tidak valid.',502);await run(e,"UPDATE posts SET state='uploading',offset=?,next_try=?,updated=? WHERE id=? AND lease=?",offset,now()+60,now(),p.id,p.lease);
 }
 async function tick(e){
+ try{await expireApprovals(e,{one,run,now})}catch{console.warn('Approval expiry sweep failed')}
  if(await setting(e,'paused')!=='0'||!e.MEDIA)return;
  try{await workflowEventTick(e,{one,all,run,now,id,error})}catch{console.warn('Workflow event dispatch failed')}
  try{await workflowJobTick(e,{one,all,run,now,id,error})}catch{console.warn('Workflow queue tick failed')}
- const t=now();if(t%300<60){try{await workflowTick(e,{one,all,run,now,id,error})}catch{console.warn('Workflow execution failed')}try{await runRules(e,{one,all,run,now,id,audit})}catch{console.warn('Draft rule execution failed')}}
+ const t=now();if(t%300<60){try{await workflowTick(e,{one,all,run,now,id,error,audit})}catch{console.warn('Workflow execution failed')}}
  const eligible="(due<=? OR (due<=? AND EXISTS(SELECT 1 FROM settings WHERE key='studio:preupload:'||posts.id AND value='1')))";
  const unpaused="(platform!='youtube' OR NOT EXISTS(SELECT 1 FROM settings WHERE key='studio:account-pause:'||"+postAccountSQL+" AND value='1'))";
  const limit=limitGuard();

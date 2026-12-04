@@ -1,3 +1,4 @@
+import {noPostHistory} from './automation-guards.js';
 import {workspaceZone} from './timezone.js';
 import {bulkScheduleGuard,localCancelGuard} from './schedule-policy.js';
 // Bounded owner operations. No automatic public publishing.
@@ -22,9 +23,9 @@ export async function bulk(req,e,x){
  return {results};
 }
 const cleanText=(s,max)=>typeof s==='string'?s.trim().slice(0,max):'';
-const match=(r,m,meta)=>m.state==='approved'&&(!r.tag||String(meta?.tags||'').toLowerCase().split(/[,;]+/).map(s=>s.trim()).includes(r.tag.toLowerCase()))&&(!r.minScore||(meta?.score!=null&&meta.score>=r.minScore));
-export async function runRules(e,x,ruleId=null){
- const rules=(await x.all(e,"SELECT key,value FROM settings WHERE key LIKE 'studio:rule:%' ORDER BY key LIMIT 50")).flatMap(r=>{try{return [{...JSON.parse(r.value),id:r.key.split(':').pop()}]}catch{return []}}).filter(r=>r.enabled===true&&(!ruleId||r.id===ruleId)&&['youtube','tiktok','instagram','facebook'].includes(r.platform));
+export const ruleMatches=(r,m,meta)=>m.state==='approved'&&(!r.tag||String(meta?.tags||'').toLowerCase().split(/[,;]+/).map(s=>s.trim()).includes(r.tag.toLowerCase()))&&(!r.minScore||(meta?.score!=null&&meta.score>=r.minScore));
+export async function runRules(e,x,ruleId=null,automatic=false){
+ const rules=(await x.all(e,"SELECT key,value FROM settings WHERE key LIKE 'studio:rule:%' ORDER BY key LIMIT 50")).flatMap(r=>{try{return [{...JSON.parse(r.value),id:r.key.split(':').pop(),raw:r.value}]}catch{return []}}).filter(r=>r.enabled===true&&!r.convertedTo&&(!ruleId||r.id===ruleId)&&['youtube','tiktok','instagram','facebook'].includes(r.platform));
  if(!rules.length)return {created:0,scanned:0};
  // Round-robin bounded scan. Cursor is per manual rule or shared cron; old/unmatched items cannot permanently starve.
  const cursorKey='studio:rulecursor:'+(ruleId||'all');
@@ -35,10 +36,10 @@ export async function runRules(e,x,ruleId=null){
   scanned++;let meta={};try{meta=JSON.parse(m.metadata)||{}}catch{}
   const existing=new Set(String(m.existing||'').split(','));
   for(const rule of rules){
-   if(existing.has(rule.platform)||!match(rule,m,meta))continue;
+   if(existing.has(rule.platform)||!ruleMatches(rule,m,meta))continue;
    if(pending.length>=5){full=true;break}
    const title=cleanText(m.name.replace(/\.[^.]+$/,''),100)||'Untitled clip',caption=cleanText(rule.caption,4500);
-   pending.push({media:m.id,platform:rule.platform,stmt:e.DB.prepare("INSERT OR IGNORE INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated,made_for_kids) SELECT ?,?,?,?,?, 'private',?,'draft',?,0 WHERE EXISTS(SELECT 1 FROM media WHERE id=? AND state='approved' AND NOT EXISTS(SELECT 1 FROM settings WHERE key IN ('studio:trash:'||media.id,'studio:deleting:'||media.id))) AND NOT EXISTS(SELECT 1 FROM posts WHERE media_id=? AND platform=?)").bind(x.id(),m.id,rule.platform,title,caption,x.now(),x.now(),m.id,m.id,rule.platform)});
+   pending.push({media:m.id,platform:rule.platform,stmt:e.DB.prepare("INSERT OR IGNORE INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated,made_for_kids) SELECT ?,?,?,?,?, 'private',?,'draft',?,0 WHERE EXISTS(SELECT 1 FROM media WHERE id=? AND state='approved' AND NOT EXISTS(SELECT 1 FROM settings WHERE key IN ('studio:trash:'||media.id,'studio:deleting:'||media.id))) AND "+noPostHistory+" AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)"+(automatic?" AND EXISTS(SELECT 1 FROM settings WHERE key='paused' AND value='0')":"")).bind(x.id(),m.id,rule.platform,title,caption,x.now(),x.now(),m.id,m.id,rule.platform,'studio:rule:'+rule.id,rule.raw)});
    existing.add(rule.platform);
   }
   if(full)break;

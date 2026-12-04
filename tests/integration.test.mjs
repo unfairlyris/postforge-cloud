@@ -1270,3 +1270,70 @@ test('transactional workflow event outbox: trusted transitions, approval wait, r
  for(let i=0;i<3;i++){await workflowEventTick(e,x);await workflowJobTick(e,x);}
  assert.equal(JSON.parse(db.prepare("SELECT value FROM settings WHERE key='studio:metadata:ev-c'").get().value).tags,'event-tag');
 });
+
+
+test('history retention archives evidence, capacity rejects writes and owner purge is explicit',async()=>{
+ const {e,db}=setup(),now=Math.floor(Date.now()/1000),path='/api/studio/workflows';
+ db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES('ret-a','clip.mp4',100,'approved',?,'browser')").run(now);
+ const post=(suffix,data)=>call(e,path+suffix,{method:'POST',data});
+ const w={name:'Retention',enabled:true,trigger:'manual',nodes:[{id:'d',kind:'draft',platform:'youtube',caption:''}]};
+ assert.equal((await post('',{action:'save',id:'retention',revision:0,confirm:true,workflow:w})).status,200);
+ const insert=db.prepare('INSERT INTO settings(key,value) VALUES(?,?)');
+ for(let i=0;i<100;i++)insert.run('studio:workflow-run:old-'+i,JSON.stringify({id:'old-'+i,name:'Old',at:now-100-i,results:[],evidence:'atomic'}));
+ const run=await post('/run',{id:'retention',mediaId:'ret-a',dryRun:false,confirm:true});assert.equal(run.status,200);
+ const old=await(await call(e,path+'/history/detail?id=old-99')).json();assert.equal(old.run.id,'old-99');
+ const archive=await(await call(e,path+'/history?view=archive')).json();assert.equal(archive.archivedTotal,1);assert.equal(archive.liveTotal,100);assert.equal(archive.rows[0].id,'old-99');
+ assert.equal((await post('/history/purge',{id:'old-99',confirm:true})).status,400);
+ assert.equal((await post('/history/purge',{id:'old-99',confirm:true,exported:true})).status,200);
+ assert.equal((await call(e,path+'/history/detail?id=old-99')).status,404);
+ for(let i=0;i<2000;i++)insert.run('studio:workflow-archive:cap-'+i,JSON.stringify({id:'cap-'+i,at:now-1000-i,results:[]}));
+ db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES('ret-b','clip.mp4',100,'approved',?,'browser')").run(now);
+ assert.equal((await post('/run',{id:'retention',mediaId:'ret-b',dryRun:false,confirm:true})).status,409);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM posts WHERE media_id='ret-b'").get().n,0);
+});
+test('approval expiry and legacy conversion preserve replay and disable old rule',async()=>{
+ const {e,db}=setup(),now=Math.floor(Date.now()/1000),path='/api/studio/workflows';
+ for(const n of ['0003_workflow_approvals','0005_workflow_archives'])db.exec(readFileSync(new URL('../migrations/'+n+'.sql',import.meta.url),'utf8'));
+ db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES('life-a','clip.mp4',100,'approved',?,'browser')").run(now);
+ const post=(suffix,data)=>call(e,path+suffix,{method:'POST',data}),w={name:'Approval',enabled:true,trigger:'manual',requireApproval:true,nodes:[{id:'d',kind:'draft',platform:'youtube',caption:''}]};
+ assert.equal((await post('',{action:'save',id:'life',revision:0,confirm:true,workflow:w})).status,200);
+ const request=()=>post('/run',{id:'life',mediaId:'life-a',dryRun:false,confirm:true});
+ const a=(await(await request()).json()).approval;assert.equal(a.expiresAt,a.created+86400);
+ db.prepare("UPDATE workflow_approvals SET created=? WHERE id=?").run(now-86401,a.id);
+ assert.equal((await post('/approvals',{action:'approve',id:a.id,confirm:true})).status,409);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,0);
+ const list=await(await call(e,path+'/approvals')).json();assert.equal(list.rows[0].state,'expired');
+ const b=(await(await request()).json()).approval;assert.notEqual(b.id,a.id);assert.equal(b.state,'pending');
+ assert.equal((await post('/approvals',{action:'archive',id:a.id,confirm:true})).status,200);
+ const r={title:'Legacy',tag:'gaming',minScore:70,enabled:true,platform:'instagram',caption:'Fixture',updated:now};
+ db.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run('studio:rule:legacy',JSON.stringify(r));
+ assert.equal((await post('/convert-rule',{id:'legacy',expected:{...r,title:'stale'},confirm:true})).status,409);
+ const converted=await post('/convert-rule',{id:'legacy',expected:r,confirm:true});assert.equal(converted.status,200);
+ const v=await converted.json(),old=JSON.parse(db.prepare("SELECT value FROM settings WHERE key='studio:rule:legacy'").get().value);
+ assert.equal(old.enabled,false);assert.equal(old.convertedTo,v.id);assert.deepEqual(v.workflow.nodes.map(n=>n.kind),['tag','score','draft']);
+ assert.equal((await post('/convert-rule',{id:'legacy',expected:r,confirm:true})).status,409);
+ const manual=await call(e,'/api/studio/rules/run',{method:'POST',data:{id:'legacy',confirm:true}});assert.equal((await manual.json()).created,0);
+ assert.equal((await call(e,'/api/studio',{method:'POST',data:{kind:'rule',action:'save',id:'legacy',...r}})).status,409);
+ db.prepare("INSERT INTO settings(key,value) VALUES(?,?)").run('studio:metadata:life-a',JSON.stringify({tags:'gaming',score:90}));
+ db.prepare("UPDATE settings SET value='0' WHERE key='paused'").run();
+ const x={now:()=>now+20,id:()=>crypto.randomUUID(),one:(e,q,...a)=>e.DB.prepare(q).bind(...a).first(),all:async(e,q,...a)=>(await e.DB.prepare(q).bind(...a).all()).results,run:(e,q,...a)=>e.DB.prepare(q).bind(...a).run(),audit:async()=>{},error:(message,status=400)=>Object.assign(Error(message),{status})};
+ await workflowTick(e,x);await workflowTick(e,x);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM posts WHERE platform='instagram' AND state='draft'").get().n,1);
+});
+test('event retention skips expired pending delivery and exports terminal evidence without deleting dedup key',async()=>{
+ const {e,db}=setup(),now=Math.floor(Date.now()/1000),path='/api/studio/workflows';
+ for(const n of ['0004_workflow_jobs','0006_workflow_events'])db.exec(readFileSync(new URL('../migrations/'+n+'.sql',import.meta.url),'utf8'));
+ const w={name:'Event',enabled:true,trigger:'media_uploaded',nodes:[{id:'d',kind:'draft',platform:'youtube',caption:''}]};
+ assert.equal((await call(e,path,{method:'POST',data:{action:'save',id:'ev-ret',revision:0,confirm:true,workflow:w}})).status,200);
+ db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES('evt-ret-a','clip.mp4',100,'uploading',?,'browser')").run(now);
+ db.prepare("UPDATE media SET state='review' WHERE id='evt-ret-a'").run();
+ db.prepare("UPDATE workflow_events SET created=?,next_try=?").run(now-31*86400,now-1);
+ db.prepare("UPDATE settings SET value='0' WHERE key='paused'").run();
+ const x={now:()=>now+10,id:()=>crypto.randomUUID(),one:(e,q,...a)=>e.DB.prepare(q).bind(...a).first(),all:async(e,q,...a)=>(await e.DB.prepare(q).bind(...a).all()).results,run:(e,q,...a)=>e.DB.prepare(q).bind(...a).run(),error:(message,status=400)=>Object.assign(Error(message),{status})};
+ await workflowEventTick(e,x);assert.equal(db.prepare("SELECT reason FROM workflow_events").get().reason,'event_expired');
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM workflow_jobs").get().n,0);
+ db.prepare("UPDATE workflow_events SET updated=?").run(now-31*86400);
+ const archive=await(await call(e,path+'/events?view=archive')).json();assert.equal(archive.total,1);assert.equal(archive.rows[0].reason,'event_expired');
+ db.prepare("UPDATE media SET state='uploading' WHERE id='evt-ret-a'").run();db.prepare("UPDATE media SET state='review' WHERE id='evt-ret-a'").run();
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM workflow_events").get().n,1);
+});

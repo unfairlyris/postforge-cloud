@@ -21,12 +21,12 @@ const put=(e,x,k,v)=>x.run(e,"INSERT INTO settings(key,value) VALUES(?,?) ON CON
 const get=async(e,x,k)=>parse((await x.one(e,"SELECT value FROM settings WHERE key=?",k))?.value);
 const num=(v,low,high)=>typeof v==='number'&&Number.isFinite(v)?Math.max(low,Math.min(high,v)):null;
 const metric=v=>v==null?null:String(v);
-export function ruleMatches(rule,m,meta){return m.state==='approved'&&(!rule.tag||String(meta?.tags||'').toLowerCase().split(/[,;]+/).map(s=>s.trim()).includes(rule.tag.toLowerCase()))&&(!rule.minScore||(meta?.score!=null&&meta.score>=rule.minScore));}
+export {ruleMatches} from './operations.js';
 export async function studio(req,e,x){
  const u=new URL(req.url),p=u.pathname,method=req.method;
  if(p==='/api/studio'&&method==='GET'){
   const [ideas,templates,metadata,rules,workers,keys,prefs,yt,counts,mediaCounts,account,accounts,meta,tiktok]=await Promise.all([...['idea','template','metadata','rule','worker','key'].map(k=>list(e,x,k)),get(e,x,prefix+'prefs'),get(e,x,prefix+'youtube'),x.all(e,"SELECT platform,state,COUNT(*) AS total FROM posts GROUP BY platform,state"),x.all(e,"SELECT state,COUNT(*) AS total FROM media GROUP BY state"),x.channelBinding(e),x.accountList(e),metaSnapshot(e,x),tiktokSnapshot(e,x)]);
-  return {ideas,templates,metadata,rules,workers,keys:keys.map(({id,label,created})=>({id,label,created})),prefs:prefs||{cleanup:false,timezone:'Asia/Jakarta',dailyTarget:3},youtube:yt,account,accounts,meta,tiktok,counts,mediaCounts,storage:!!e.MEDIA,aiConfigured:!!(e.OPENAI_API_KEY&&e.OPENAI_MODEL),analyticsConfigured:e.ENABLE_YOUTUBE_ANALYTICS==='1',youtubeCaptionsConfigured:e.ENABLE_YOUTUBE_CAPTIONS==='1',version:'0.7.39'};
+  return {ideas,templates,metadata,rules,workers,keys:keys.map(({id,label,created})=>({id,label,created})),prefs:prefs||{cleanup:false,timezone:'Asia/Jakarta',dailyTarget:3},youtube:yt,account,accounts,meta,tiktok,counts,mediaCounts,storage:!!e.MEDIA,aiConfigured:!!(e.OPENAI_API_KEY&&e.OPENAI_MODEL),analyticsConfigured:e.ENABLE_YOUTUBE_ANALYTICS==='1',youtubeCaptionsConfigured:e.ENABLE_YOUTUBE_CAPTIONS==='1',version:'0.7.40'};
  }
  if(['/api/studio/schedule-policy','/api/studio/planner/missed','/api/studio/planner/import-preview'].includes(p))return schedulePolicy(req,e,x,u);
  if(p==='/api/studio/recurring'||p==='/api/studio/recurring/next')return recurringRoute(req,e,x,u);
@@ -92,8 +92,12 @@ export async function studio(req,e,x){
  if(d.kind==='idea'){v={title:safe(d.title,100),notes:safe(d.notes,4000),updated:x.now()};if(!v.title)throw x.error('Judul wajib.')}
  if(d.kind==='template'){v={title:safe(d.title,100),caption:safe(d.caption,4500),updated:x.now()};if(!v.title||!v.caption)throw x.error('Nama dan caption wajib.')}
  if(d.kind==='metadata'){if(!d.id||!await x.one(e,"SELECT id FROM media WHERE id=? AND state!='deleted'",id))throw x.error('Media tidak tersedia.',404);v=metadataRecord(d,x.now());}
- if(d.kind==='rule'){if(d.platform!==undefined&&!['youtube','tiktok','instagram','facebook'].includes(d.platform))throw x.error('Platform rule invalid.');v={title:safe(d.title,100),tag:safe(d.tag,80),minScore:num(d.minScore,0,100)||0,enabled:d.enabled===true,platform:['youtube','tiktok','instagram','facebook'].includes(d.platform)?d.platform:'youtube',caption:safe(d.caption,4500),updated:x.now()};if(!v.title)throw x.error('Nama rule wajib.')}
+ if(d.kind==='rule'){if(old?.convertedTo)throw x.error('Rule sudah dikonversi; edit workflow tujuan.',409);if(d.platform!==undefined&&!['youtube','tiktok','instagram','facebook'].includes(d.platform))throw x.error('Platform rule invalid.');v={title:safe(d.title,100),tag:safe(d.tag,80),minScore:num(d.minScore,0,100)||0,enabled:d.enabled===true,platform:['youtube','tiktok','instagram','facebook'].includes(d.platform)?d.platform:'youtube',caption:safe(d.caption,4500),updated:x.now()};if(!v.title)throw x.error('Nama rule wajib.')}
  if(d.kind==='key'){if(old)throw x.error('Buat key baru untuk rotasi.');const token='pf_'+x.random();v={label:safe(d.label,100)||'External client',digest:x.b64(await x.sha(token)),created:x.now()};await put(e,x,k,v);return {id,token};}
+ if(d.kind==='rule'){
+  const out=await x.run(e,"INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE CASE WHEN json_valid(settings.value) THEN json_extract(settings.value,'$.convertedTo') IS NULL ELSE 0 END",k,JSON.stringify(v));
+  if(!out.meta?.changes)throw x.error('Rule telah dikonversi atau berubah.',409);return {id,ok:true};
+ }
  await put(e,x,k,v);return {id,ok:true};
 }
 export async function heartbeat(req,e,x){
