@@ -1,3 +1,5 @@
+import {presetPrefix,presetRows,privatePresetMetadata} from './presets.js';
+import {nextRecurringSlots} from './recurring.js';
 import {collectionAssignment,collectionOptions,membershipIds,metadataRecord,metadataLimit,metadataPrefix,collectionPrefix,membershipPrefix,tagLimit} from './library.js';
 import {metaConfigured} from './meta.js';
 import {tiktokPullReady} from './tiktok.js';
@@ -11,8 +13,11 @@ const accountTarget=v=>typeof v==='string'&&/^(?:youtube:[A-Za-z0-9_-]{1,80}|(?:
 const contextNode=n=>n.kind==='existing_post'||n.kind==='account';
 const contextWorkflow=w=>w.nodes.some(contextNode);
 const mutationNode=n=>n.kind==='set_metadata'||n.kind==='assign_collection';
-const actionNode=n=>n.kind==='draft'||mutationNode(n);
-const mutationWorkflow=w=>w.nodes.some(mutationNode);
+const draftNode=n=>n.kind==='draft'||n.kind==='apply_preset';
+const advancedNode=n=>['request_review','apply_preset','suggest_schedule'].includes(n.kind);
+const actionNode=n=>draftNode(n)||mutationNode(n)||advancedNode(n);
+const guardedWorkflow=w=>w.nodes.some(n=>mutationNode(n)||advancedNode(n));
+const scheduleTarget=v=>typeof v==='string'&&/^(?:youtube:[A-Za-z0-9_-]{1,80}|(?:instagram|facebook|tiktok):manual)$/.test(v);
 function validate(d,x){
  if(typeof d.name!=='string'||!d.name.trim()||d.name.length>100||typeof d.enabled!=='boolean'||!['manual','approved_scan'].includes(d.trigger)||!Array.isArray(d.nodes)||d.nodes.length<1||d.nodes.length>8)throw x.error('Workflow invalid.');
  if(d.requireApproval!==undefined&&typeof d.requireApproval!=='boolean')throw x.error('Approval invalid.');
@@ -27,6 +32,13 @@ function validate(d,x){
    if(n.kind==='set_metadata'&&typeof n.value==='string'&&n.value.trim()&&n.value.length<=80&&!/[,;\x00-\x1f]/.test(n.value)){action=true;return {id:n.id,kind:n.kind,value:n.value.trim()}}
    if(n.kind==='assign_collection'&&valid(n.value)){action=true;return {id:n.id,kind:n.kind,value:n.value}}
    throw x.error('Action library invalid.');
+  }
+  if(advancedNode(n)){
+   if(!graphMode||d.trigger!=='manual')throw x.error('Action lanjutan memerlukan branching dan trigger manual.');
+   if(n.kind==='request_review'){action=true;return {id:n.id,kind:n.kind}}
+   if(n.kind==='apply_preset'&&valid(n.value)&&platforms.includes(n.platform)){action=true;return {id:n.id,kind:n.kind,value:n.value,platform:n.platform}}
+   if(n.kind==='suggest_schedule'&&scheduleTarget(n.value)){action=true;return {id:n.id,kind:n.kind,value:n.value}}
+   throw x.error('Action lanjutan invalid.');
   }
   if(action&&!graphMode)throw x.error('Action draft harus menjadi node terakhir.');
   if(n.kind==='source'&&['browser','openshorts','worker'].includes(n.value))return {id:n.id,kind:n.kind,value:n.value};
@@ -62,7 +74,7 @@ function validateGraph(g,nodes,x){
  visit(g.entry);
  if(seen.size!==nodes.length)throw x.error('Semua node harus terhubung dari entry.');
  // Every potential path must target a platform at most once, even if conditions later diverge.
- function checkPath(id,used){const n=byId.get(id),next=new Set(used);if(actionNode(n)){const k=n.kind==='draft'?n.platform:n.kind;if(next.has(k))throw x.error('Action duplikat pada satu jalur.');next.add(k)}for(const to of out.get(id)||[])checkPath(to,next)}
+ function checkPath(id,used){const n=byId.get(id),next=new Set(used);if(actionNode(n)){const k=draftNode(n)?n.platform:n.kind;if(next.has(k))throw x.error('Action duplikat pada satu jalur.');next.add(k)}for(const to of out.get(id)||[])checkPath(to,next)}
  checkPath(g.entry,new Set());
  const layout=Object.create(null);
  if(g.layout!==undefined){
@@ -93,7 +105,7 @@ function traverse(w,m,meta){
  let current=w.graph.entry;
  for(let i=0;current&&i<w.nodes.length;i++){
   const n=byId.get(current);if(!n)throw Error('Invalid stored workflow graph.');
-  if(actionNode(n)){const k=n.kind==='draft'?n.platform:n.kind;if(used.has(k))throw Error('Duplicate stored action.');used.add(k);actions.push({action:n,steps:[...steps]});current=edges.get(n.id+':next');continue}
+  if(actionNode(n)){const k=draftNode(n)?n.platform:n.kind;if(used.has(k))throw Error('Duplicate stored action.');used.add(k);actions.push({action:n,steps:[...steps]});current=edges.get(n.id+':next');continue}
   const ok=condition(n,m,meta);steps.push({node:n.id,ok,branch:ok?'true':'false'});current=edges.get(n.id+':'+String(ok));
  }
  if(current)throw Error('Invalid stored workflow cycle.');
@@ -128,10 +140,12 @@ function contextExpr(w,e,t,alias,exclude=[]){
 }
 const collectionWorkflow=w=>w.nodes.some(n=>n.kind==='assign_collection');
 const libraryExpr=(w,alias)=>collectionWorkflow(w)?"json_array((SELECT value FROM settings WHERE key="+literal(membershipPrefix)+"||"+alias+".id),"+w.nodes.filter(n=>n.kind==='assign_collection').map(n=>"(SELECT value FROM settings WHERE key="+literal(collectionPrefix+n.value)+")").join(",")+")":"NULL";
-const mediaSelect=(w,e,t)=>"SELECT m.id,m.name,m.source,m.size,s.value AS metadata,"+technicalExpr('m')+" AS technical,"+contextExpr(w,e,t,'m')+" AS context,"+libraryExpr(w,'m')+" AS library FROM media m LEFT JOIN settings s ON s.key='studio:metadata:'||m.id WHERE m.state='approved' AND NOT EXISTS(SELECT 1 FROM settings WHERE key IN ('studio:trash:'||m.id,'studio:deleting:'||m.id))";
-const snapshotExtras=(m,w)=>[...(technicalWorkflow(w)?[m.technical]:[]),...(contextWorkflow(w)?[m.context]:[]),...(collectionWorkflow(w)?[m.library]:[])];
+const presetWorkflow=w=>w.nodes.some(n=>n.kind==='apply_preset');
+const presetExpr=w=>presetWorkflow(w)?"json_array("+w.nodes.filter(n=>n.kind==='apply_preset').map(n=>"(SELECT value FROM settings WHERE key="+literal(presetPrefix+n.value)+")").join(",")+")":"NULL";
+const mediaSelect=(w,e,t)=>"SELECT m.id,m.name,m.source,m.size,s.value AS metadata,"+technicalExpr('m')+" AS technical,"+contextExpr(w,e,t,'m')+" AS context,"+libraryExpr(w,'m')+" AS library,"+presetExpr(w)+" AS presets FROM media m LEFT JOIN settings s ON s.key='studio:metadata:'||m.id WHERE m.state='approved' AND NOT EXISTS(SELECT 1 FROM settings WHERE key IN ('studio:trash:'||m.id,'studio:deleting:'||m.id))";
+const snapshotExtras=(m,w)=>[...(technicalWorkflow(w)?[m.technical]:[]),...(contextWorkflow(w)?[m.context]:[]),...(collectionWorkflow(w)?[m.library]:[]),...(presetWorkflow(w)?[m.presets]:[])];
 const mediaSnapshot=(m,w)=>JSON.stringify([m.id,m.name,m.source,m.size,m.metadata,...snapshotExtras(m,w)]);
-const mediaGuard=(w,e,t,exclude=[])=>"EXISTS(SELECT 1 FROM media WHERE id=? AND state='approved' AND name=? AND size=? AND source=? AND NOT EXISTS(SELECT 1 FROM settings WHERE key IN ('studio:trash:'||media.id,'studio:deleting:'||media.id)) AND (SELECT value FROM settings WHERE key='studio:metadata:'||media.id) IS ?"+(technicalWorkflow(w)?" AND "+technicalExpr('media')+" IS ?":"")+(contextWorkflow(w)?" AND "+contextExpr(w,e,t,'media',exclude)+" IS ?":"")+(collectionWorkflow(w)?" AND "+libraryExpr(w,'media')+" IS ?":"")+")";
+const mediaGuard=(w,e,t,exclude=[])=>"EXISTS(SELECT 1 FROM media WHERE id=? AND state='approved' AND name=? AND size=? AND source=? AND NOT EXISTS(SELECT 1 FROM settings WHERE key IN ('studio:trash:'||media.id,'studio:deleting:'||media.id)) AND (SELECT value FROM settings WHERE key='studio:metadata:'||media.id) IS ?"+(technicalWorkflow(w)?" AND "+technicalExpr('media')+" IS ?":"")+(contextWorkflow(w)?" AND "+contextExpr(w,e,t,'media',exclude)+" IS ?":"")+(collectionWorkflow(w)?" AND "+libraryExpr(w,'media')+" IS ?":"")+(presetWorkflow(w)?" AND "+presetExpr(w)+" IS ?":"")+")";
 const mediaArgs=(m,w)=>[m.id,m.name,m.size,m.source,m.metadata,...snapshotExtras(m,w)];
 // Additive, idempotent library actions. All graph conditions use pre-run state.
 function planMutation(action,w,m,time){
@@ -154,6 +168,13 @@ function planMutation(action,w,m,time){
  if((Array.isArray(actual)&&actual.length!==ids.length)||(raw&&(!Array.isArray(actual)&&!valid(raw))))return {blocked:'membership_invalid',summary};
  if(ids.length>=10)return {blocked:'membership_limit',summary};
  return {summary};
+}
+const reviewAction='workflow_review_requested';
+const reviewQuery="SELECT id FROM audit WHERE action=? AND ref=? LIMIT 1";
+function draftMetadata(action,w,m,meta,x){
+ if(action.kind==='draft')return {title:m.name.replace(/\.[^.]+$/,'').slice(0,100)||'Untitled clip',caption:action.caption};
+ const idx=w.nodes.filter(n=>n.kind==='apply_preset').findIndex(n=>n.id===action.id);
+ try{return privatePresetMetadata(parse(m.presets)[idx],action.platform,m,meta,x)}catch{return {blocked:'preset_invalid_or_unavailable'}}
 }
 const archiveReady=async(e,x)=>!!await x.one(e,"SELECT name FROM sqlite_master WHERE type='table' AND name='workflow_archives'");
 const archiveSpec={jobs:{table:'workflow_jobs',terminal:"'succeeded','failed','cancelled'"},approvals:{table:'workflow_approvals',terminal:"'approved','rejected'"}};
@@ -193,7 +214,12 @@ async function queueApproval(e,x,id,row,mediaId){
  const {steps,actions}=traverse(w,m,meta),proposed=[];
  for(const {action,steps} of actions){
   if(mutationNode(action)){const plan=planMutation(action,w,m,x.now());if(plan.blocked)throw x.error('Action diblokir: '+plan.blocked,409);if(plan.newMetadata&&(await x.one(e,"SELECT COUNT(*) n FROM settings WHERE key LIKE 'studio:metadata:%'")).n>=metadataLimit)throw x.error('Action diblokir: metadata_limit',409);if(!plan.unchanged)proposed.push({kind:action.kind,actionNode:action.id,steps,...plan.summary});}
-  else if(!await x.one(e,postHistoryQuery,m.id,action.platform))proposed.push({platform:action.platform,caption:action.caption,actionNode:action.id,steps});
+  else if(action.kind==='request_review'){if(!await x.one(e,reviewQuery,reviewAction,m.id))proposed.push({kind:action.kind,actionNode:action.id,steps});}
+  else if(action.kind==='suggest_schedule')proposed.push({kind:action.kind,actionNode:action.id,steps,target:action.value,advisory:true});
+  else if(!await x.one(e,postHistoryQuery,m.id,action.platform)){
+   const d=draftMetadata(action,w,m,meta,x);if(d.blocked)throw x.error('Action diblokir: '+d.blocked,409);
+   proposed.push({platform:action.platform,caption:d.caption,actionNode:action.id,steps,...(action.kind==='apply_preset'?{kind:action.kind,presetName:d.presetName,title:d.title}:{})});
+  }
  }
  if(!proposed.length)throw x.error('Tidak ada action baru yang dapat diajukan.',409);
  const snapshot=mediaSnapshot(m,w),pending=()=>x.one(e,"SELECT * FROM workflow_approvals WHERE workflow_id=? AND media_id=? AND state='pending'",id,m.id);
@@ -298,7 +324,7 @@ async function execute(e,x,id,row,dry,mediaId=null,automatic=false,approval=null
  const rows=await x.all(e,mediaSelect(w,e,x.now())+" AND "+(mediaId?'m.id=?':'m.id>?')+" ORDER BY m.id LIMIT 10",mediaId||cursor);
  if(approval&&(rows.length!==1||mediaSnapshot(rows[0],w)!==approval.media_json))throw x.error('Media berubah. Tolak approval dan ajukan ulang.',409);
  if(job&&(rows.length!==1||mediaSnapshot(rows[0],w)!==job.media_json))throw x.error('Snapshot job berubah.',409);
- const results=[],stmts=[],time=x.now(),runId=x.id(),mutations=mutationWorkflow(w);let needsMetadata=false;
+ const results=[],stmts=[],time=x.now(),runId=x.id(),mutations=guardedWorkflow(w);let needsMetadata=false;
  const approvalGuard=approval?" AND EXISTS(SELECT 1 FROM workflow_approvals WHERE id=? AND state='pending' AND workflow_json=? AND media_json=?)":job?" AND "+jobClaimGuard:"";
  const approvalArgs=approval?[approval.id,row.value,approval.media_json]:job?[job.id,job.claim,time]:[];
  for(const m of rows){
@@ -320,11 +346,26 @@ async function execute(e,x,id,row,dry,mediaId=null,automatic=false,approval=null
    const stmt=action.kind==='set_metadata'?e.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE EXISTS(SELECT 1 FROM settings WHERE key=?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(metadataPrefix+m.id,plan.raw,gateKey):collectionAssignment(e,m.id,action.value,'add',gate,[gateKey]);
    needsMetadata||=!!plan.newMetadata;stmts.push({item,index:results.length-1,stmt,mutation:true});continue;
   }
+  if(action.kind==='request_review'){
+   const existing=!!await x.one(e,reviewQuery,reviewAction,m.id),item={mediaId:m.id,name:m.name,steps,actionNode:action.id,kind:action.kind,status:existing?'unchanged':dry?'would_request':'pending'};
+   results.push(item);
+   if(!existing&&!dry)stmts.push({item,index:results.length-1,mutation:true,successStatus:'requested',stmt:e.DB.prepare("INSERT INTO audit(at,action,ref) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM settings WHERE key=?) AND NOT EXISTS(SELECT 1 FROM audit WHERE action=? AND ref=?)").bind(time,reviewAction,m.id,history+runId,reviewAction,m.id)});
+   continue;
+  }
+  if(action.kind==='suggest_schedule'){
+   const [platform,accountId]=action.value.split(':');
+   const advisory=await nextRecurringSlots(e,x,platform,accountId);
+   const slot=advisory.slots[0]||null;
+   results.push({mediaId:m.id,name:m.name,steps,actionNode:action.id,kind:action.kind,target:action.value,advisory:true,status:slot?'suggested':'unavailable',slot,timezone:advisory.timezone,reason:slot?undefined:advisory.reason});
+   continue;
+  }
   const existing=!!await x.one(e,postHistoryQuery,m.id,action.platform);
-  const item={mediaId:m.id,name:m.name,steps,...(action?{actionNode:action.id,platform:action.platform}:{}),status:!action?'filtered':existing?'duplicate':dry?'would_create':'pending'};
-  results.push(item);if(!action||existing||dry)continue;
+  const d=existing?{}:draftMetadata(action,w,m,meta,x);
+  const item={mediaId:m.id,name:m.name,steps,actionNode:action.id,platform:action.platform,...(action.kind==='apply_preset'?{kind:action.kind,presetName:d.presetName,title:d.title,caption:d.caption}:{}),status:existing?'duplicate':d.blocked?'blocked':dry?'would_create':'pending',...(d.blocked?{reason:d.blocked}:{})};
+  results.push(item);if(d.blocked&&!dry)throw x.error('Action diblokir: '+d.blocked,409);
+  if(existing||d.blocked||dry)continue;
   const postId=x.id();item.postId=postId;
-  stmts.push({item,index:results.length-1,stmt:e.DB.prepare("INSERT OR IGNORE INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated,made_for_kids) SELECT ?,?,?,?,?,'private',?,'draft',?,0 WHERE "+(mutations?"EXISTS(SELECT 1 FROM settings WHERE key=?)":mediaGuard(w,e,x.now(),ownPostIds))+" AND NOT EXISTS(SELECT 1 FROM posts WHERE media_id=? AND platform=?) AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)"+approvalGuard+((approval||job)?" AND EXISTS(SELECT 1 FROM settings WHERE key=?)":"")).bind(postId,m.id,action.platform,m.name.replace(/\.[^.]+$/,'').slice(0,100)||'Untitled clip',action.caption,time,time,...(mutations?[history+runId]:mediaArgs(m,w)),m.id,action.platform,key,row.value,...approvalArgs,...((approval||job)?[history+runId]:[]))});
+  stmts.push({item,index:results.length-1,stmt:e.DB.prepare("INSERT OR IGNORE INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated,made_for_kids) SELECT ?,?,?,?,?,'private',?,'draft',?,0 WHERE "+(mutations?"EXISTS(SELECT 1 FROM settings WHERE key=?)":mediaGuard(w,e,x.now(),ownPostIds))+" AND NOT EXISTS(SELECT 1 FROM posts WHERE media_id=? AND platform=?) AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)"+approvalGuard+((approval||job)?" AND EXISTS(SELECT 1 FROM settings WHERE key=?)":"")).bind(postId,m.id,action.platform,d.title,d.caption,time,time,...(mutations?[history+runId]:mediaArgs(m,w)),m.id,action.platform,key,row.value,...approvalArgs,...((approval||job)?[history+runId]:[]))});
   ownPostIds.push(postId);
   }
  }
@@ -335,14 +376,14 @@ async function execute(e,x,id,row,dry,mediaId=null,automatic=false,approval=null
  if(mutations&&rows.length!==1)throw x.error('Pilih satu media approved.',409);
  const statements=[e.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)"+approvalGuard+(gateMedia?" AND "+mediaGuard(w,e,x.now()):"")+(needsMetadata?" AND (SELECT COUNT(*) FROM settings WHERE key LIKE 'studio:metadata:%')<"+metadataLimit:"")).bind(history+runId,JSON.stringify(run),key,row.value,...approvalArgs,...(gateMedia?mediaArgs(rows[0],w):[]))];
  for(const v of stmts){
-  statements.push(v.stmt,e.DB.prepare(v.mutation?"UPDATE settings SET value=json_set(value,?,CASE WHEN changes()=1 THEN 'updated' ELSE 'skipped' END) WHERE key=?":"UPDATE settings SET value=json_set(value,?,CASE WHEN changes()=1 THEN 'created' ELSE 'skipped' END,'$.created',json_extract(value,'$.created')+CASE WHEN changes()=1 THEN 1 ELSE 0 END) WHERE key=?").bind('$.results['+v.index+'].status',history+runId));
+  statements.push(v.stmt,e.DB.prepare(v.mutation?"UPDATE settings SET value=json_set(value,?,CASE WHEN changes()=1 THEN "+literal(v.successStatus||'updated')+" ELSE 'skipped' END) WHERE key=?":"UPDATE settings SET value=json_set(value,?,CASE WHEN changes()=1 THEN 'created' ELSE 'skipped' END,'$.created',json_extract(value,'$.created')+CASE WHEN changes()=1 THEN 1 ELSE 0 END) WHERE key=?").bind('$.results['+v.index+'].status',history+runId));
  }
  if(!mediaId)statements.push(e.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(cursorKey,rows.length===10?rows.at(-1).id:'',key,row.value));
  if(approval)statements.push(e.DB.prepare("UPDATE workflow_approvals SET state='approved',resolved=?,run_id=?,result_json=(SELECT value FROM settings WHERE key=?) WHERE id=? AND state='pending' AND EXISTS(SELECT 1 FROM settings WHERE key=?)").bind(time,runId,history+runId,approval.id,history+runId));
  if(job)statements.push(e.DB.prepare("UPDATE workflow_jobs SET state='succeeded',updated=?,run_id=?,result_json=(SELECT value FROM settings WHERE key=?),error=NULL,claim=NULL,lease_until=0 WHERE id=? AND state='running' AND claim=? AND EXISTS(SELECT 1 FROM settings WHERE key=?)").bind(time,runId,history+runId,job.id,job.claim,history+runId));
  statements.push(e.DB.prepare("DELETE FROM settings WHERE key IN (SELECT key FROM settings WHERE key LIKE 'studio:workflow-run:%' ORDER BY CAST(json_extract(value,'$.at') AS INTEGER) DESC,key DESC LIMIT -1 OFFSET 100)").bind());
  const out=await e.DB.batch(statements);if(!out[0].meta?.changes)throw x.error('Workflow berubah. Muat ulang.',409);
- let created=0;stmts.forEach((v,i)=>{if(out[1+i*2].meta?.changes){v.item.status=v.mutation?'updated':'created';if(!v.mutation)created++}else v.item.status='skipped'});
+ let created=0;stmts.forEach((v,i)=>{if(out[1+i*2].meta?.changes){v.item.status=v.mutation?(v.successStatus||'updated'):'created';if(!v.mutation)created++}else v.item.status='skipped'});
  return {...run,created};
 }
 export async function workflowRoute(req,e,x,u){
@@ -350,7 +391,7 @@ export async function workflowRoute(req,e,x,u){
  if(p==='/api/studio/workflows/approvals')return approvalRoute(req,e,x,u);
  if(p==='/api/studio/workflows/jobs')return jobRoute(req,e,x,u);
  if(req.method==='GET'&&p==='/api/studio/workflows'){
-  const rows=await x.all(e,"SELECT key,value FROM settings WHERE key LIKE 'studio:workflow:%' ORDER BY key LIMIT 30");return {rows:rows.map(r=>({id:r.key.slice(prefix.length),...parse(r.value)})),approvalReady:await approvalReady(e,x),jobsReady:await jobsReady(e,x),collections:await collectionOptions(e,x)};
+  const rows=await x.all(e,"SELECT key,value FROM settings WHERE key LIKE 'studio:workflow:%' ORDER BY key LIMIT 30");return {rows:rows.map(r=>({id:r.key.slice(prefix.length),...parse(r.value)})),approvalReady:await approvalReady(e,x),jobsReady:await jobsReady(e,x),collections:await collectionOptions(e,x),presets:(await presetRows(e,x)).filter(p=>p.kind==='publishing').map(({id,name,platforms})=>({id,name,platforms}))};
  }
  if(req.method==='GET'&&p==='/api/studio/workflows/history/detail'){
   const runId=u.searchParams.get('id');if(!valid(runId))throw x.error('Run ID invalid.');

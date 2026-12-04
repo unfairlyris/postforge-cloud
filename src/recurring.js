@@ -31,6 +31,13 @@ export async function recurringRoute(req,e,x,u){
  }
  if(p==='/api/studio/recurring/next'&&req.method==='GET'){
   const platform=u.searchParams.get('platform'),accountId=platform==='youtube'?u.searchParams.get('accountId')||'legacy':'manual';
+  return nextRecurringSlots(e,x,platform,accountId,tz);
+ }
+ throw x.error('Not found.',404);
+}
+
+export async function nextRecurringSlots(e,x,platform,accountId,tz=null){
+ tz??=await workspaceZone(e,x);
   if(!platforms.includes(platform)||!validId(accountId))throw x.error('Target invalid.');
   const {value}=await config(e,x),slots=value.slots.filter(s=>s.enabled&&s.platform===platform&&s.accountId===accountId),now=x.now(),first=dayBounds(now,tz).start;let endDate=dayBounds(now,tz).date;for(let i=0;i<31;i++)endDate=nextDate(endDate);const end=zoneDayStart(endDate,tz),period=zoneDays(first,end,tz);
   const prefs=parse((await x.one(e,"SELECT value FROM settings WHERE key='studio:prefs'"))?.value),target=Number.isInteger(prefs?.dailyTarget)&&prefs.dailyTarget>=1&&prefs.dailyTarget<=100?prefs.dailyTarget:3;
@@ -48,6 +55,4 @@ export async function recurringRoute(req,e,x,u){
    for(const s of slots.filter(s=>s.weekday===weekday(date)).sort((a,b)=>a.minute-b.minute)){const due=wallParse(date+'T'+String(Math.floor(s.minute/60)).padStart(2,'0')+':'+String(s.minute%60).padStart(2,'0'),tz)/1000;if(!Number.isFinite(due)||due<=now||used.some(v=>policy.enabled?Math.abs(v-due)<gap:Math.floor(v/60)===Math.floor(due/60)))continue;results.push({id:s.id,due,date,minute:s.minute,platform,accountId});if(results.length===10)return {slots:results,timezone:tz,dailyTarget:target,policyApplied:!!policy.enabled}}
   }
   return {slots:results,timezone:tz,dailyTarget:target,policyApplied:!!policy.enabled,reason:results.length?undefined:'Tidak ada slot tersedia dalam 31 hari.'};
- }
- throw x.error('Not found.',404);
 }

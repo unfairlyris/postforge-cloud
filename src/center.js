@@ -11,7 +11,10 @@ export function buildNotifications({events,failures,workers,storage,connected,no
  else if(storage.limit&&storage.used/storage.limit>=.8)push('storage:high','warning','Storage hampir penuh','Penggunaan mencapai 80% atau lebih.',now,'health');
  if(!connected)push('youtube:disconnected','warning','YouTube belum terhubung','Hubungkan akun sebelum menjadwalkan YouTube.',now,'settings');
  for(const w of workers)if(now-Number(w.at)>120)push('worker:'+w.id+':'+w.at,'warning','Worker offline',w.name||w.id,w.at,'workers');
- for(const a of events)push('audit:'+a.id,'info',a.action,a.ref||'',a.at,'health');
+ for(const a of events){
+  if(a.action==='workflow_review_requested'){const id='audit:'+a.id;out.push({id,severity:'info',title:'Workflow meminta review media',detail:a.ref||'',at:a.at,target:'content',mediaId:a.ref,read:reads.has(id)});}
+  else push('audit:'+a.id,'info',a.action,a.ref||'',a.at,'health');
+ }
  return out.sort((a,b)=>(a.severity==='info')-(b.severity==='info')||b.at-a.at).slice(0,80);
 }
 export async function commandCenter(e,x){

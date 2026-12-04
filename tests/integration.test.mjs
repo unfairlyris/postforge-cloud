@@ -1186,3 +1186,46 @@ test('workflow library actions share collection membership, additive tags, atomi
  const next=await post('/jobs',{action:'enqueue',id:'library-job2',workflowId:'library',revision:1,mediaId:'lib-e',confirm:true});assert.equal(next.status,200);
  await workflowJobTick(e,x);assert.equal(db.prepare("SELECT state FROM workflow_jobs WHERE id='library-job2'").get().state,'succeeded');assert.deepEqual(JSON.parse(get('studio:media-collection:lib-e')),['c1','c2']);
 });
+
+
+test('workflow advanced actions reuse presets, review notification and recurring suggestions without scheduling',async()=>{
+ const {e,db}=setup(),now=Math.floor(Date.now()/1000),path='/api/studio/workflows';
+ e.PF_FETCH=()=>{throw Error('No provider fetch')};
+ for(const id of ['adv-a','adv-b','adv-c','adv-d'])db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES(?,?,?,?,?,?)").run(id,id+'.mp4',100,'approved',now,'browser');
+ const setting=(key,value)=>db.prepare("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(key,value);
+ const preset={kind:'publishing',name:'Preset fixture',category:'',favorite:false,platforms:['youtube'],privacy:'public',accountId:'other',title:'{{title}}!',caption:'{{filename}} {{tags}}',overrides:{}};
+ setting('studio:preset:p1',JSON.stringify(preset));
+ setting('studio:metadata:adv-a',JSON.stringify({tags:'gaming'}));
+ setting('studio:recurring-slots',JSON.stringify({revision:1,exceptions:[],slots:Array.from({length:7},(_,weekday)=>({id:'s'+weekday,platform:'youtube',accountId:'legacy',weekday,minute:720,enabled:true}))}));
+ const post=(suffix,data)=>call(e,path+suffix,{method:'POST',data}),save=(id,w)=>post('',{action:'save',id,revision:0,confirm:true,workflow:w}),run=(id,mediaId,dryRun)=>post('/run',{id,mediaId,dryRun,confirm:true});
+ const a={id:'a',kind:'apply_preset',value:'p1',platform:'youtube'},b={id:'b',kind:'request_review'},c={id:'c',kind:'suggest_schedule',value:'youtube:legacy'};
+ const w={name:'Advanced',enabled:true,trigger:'manual',nodes:[a,b,c],graph:{entry:'a',edges:[{from:'a',port:'next',to:'b'},{from:'b',port:'next',to:'c'}]}};
+ assert.equal((await save('bad-advanced',{...w,trigger:'approved_scan'})).status,400);
+ assert.equal((await save('bad-target',{...w,nodes:[a,b,{...c,value:'youtube:bad!'}]})).status,400);
+ assert.equal((await save('bad-duplicate',{...w,nodes:[a,{id:'b',kind:'draft',platform:'youtube',caption:''},c]})).status,400);
+ assert.equal((await save('advanced',w)).status,200);
+ const dry=await run('advanced','adv-a',true);assert.equal(dry.status,200);const preview=await dry.json();
+ assert.deepEqual(preview.results.map(v=>v.status),['would_create','would_request','suggested']);
+ assert.equal(preview.results[0].title,'adv-a!');assert.equal(preview.results[0].caption,'adv-a.mp4 gaming');
+ const direct=await(await call(e,'/api/studio/recurring/next?platform=youtube&accountId=legacy')).json();assert.deepEqual(preview.results[2].slot,direct.slots[0]);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,0);assert.equal(db.prepare("SELECT COUNT(*) n FROM audit WHERE action='workflow_review_requested'").get().n,0);
+ const live=await run('advanced','adv-a',false);assert.equal(live.status,200);const result=await live.json();assert.deepEqual(result.results.map(v=>v.status),['created','requested','suggested']);assert.equal(result.created,1);
+ const draft=db.prepare('SELECT * FROM posts').get();assert.equal(draft.privacy,'private');assert.equal(draft.state,'draft');assert.equal(draft.title,'adv-a!');assert.equal(draft.made_for_kids,0);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM settings WHERE key LIKE 'studio:post-account:%'").get().n,0);
+ const center=await(await call(e,'/api/studio/center')).json();assert.ok(center.notifications.some(n=>n.mediaId==='adv-a'&&n.target==='content'));
+ const again=await(await run('advanced','adv-a',false)).json();assert.deepEqual(again.results.map(v=>v.status),['duplicate','unchanged','suggested']);assert.equal(db.prepare("SELECT COUNT(*) n FROM audit WHERE action='workflow_review_requested'").get().n,1);
+ assert.deepEqual((await(await call(e,path+'/history/detail?id='+result.id)).json()).run.results,result.results);
+ db.exec(readFileSync(new URL('../migrations/0003_workflow_approvals.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0004_workflow_jobs.sql',import.meta.url),'utf8'));
+ assert.equal((await save('adv-approval',{...w,requireApproval:true})).status,200);
+ const pending=await run('adv-approval','adv-b',false);assert.equal(pending.status,200);const approval=(await pending.json()).approval;
+ assert.equal(approval.preview.actions[0].title,'adv-b!');assert.equal(approval.preview.actions[2].advisory,true);
+ setting('studio:preset:p1',JSON.stringify({...preset,title:'Changed'}));
+ assert.equal((await post('/approvals',{id:approval.id,action:'approve',confirm:true})).status,409);
+ assert.equal((await post('/jobs',{action:'enqueue',id:'adv-job',workflowId:'advanced',revision:1,mediaId:'adv-c',confirm:true})).status,200);
+ setting('studio:preset:p1',JSON.stringify({...preset,title:'Changed again'}));setting('paused','0');
+ const x={now:()=>now+10,id:()=>crypto.randomUUID(),one:(e,q,...a)=>e.DB.prepare(q).bind(...a).first(),all:async(e,q,...a)=>(await e.DB.prepare(q).bind(...a).all()).results,run:(e,q,...a)=>e.DB.prepare(q).bind(...a).run(),error:(message,status=400)=>Object.assign(Error(message),{status})};
+ await workflowJobTick(e,x);assert.equal(db.prepare("SELECT error FROM workflow_jobs WHERE id='adv-job'").get().error,'snapshot_changed');
+ db.prepare("DELETE FROM settings WHERE key='studio:preset:p1'").run();
+ const blocked=await(await run('advanced','adv-d',true)).json();assert.equal(blocked.results[0].reason,'preset_invalid_or_unavailable');
+ assert.equal((await run('advanced','adv-d',false)).status,409);assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,1);assert.equal(db.prepare("SELECT COUNT(*) n FROM audit WHERE action='workflow_review_requested'").get().n,1);
+});

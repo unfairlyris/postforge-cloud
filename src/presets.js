@@ -1,5 +1,6 @@
 // Reusable metadata only. No secrets, consent, scheduling, or post creation.
-const prefix='studio:preset:';
+export const presetPrefix='studio:preset:';
+const prefix=presetPrefix;
 const platforms=['youtube','tiktok','instagram','facebook'];
 const valid=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(v);
 const parse=v=>{try{return JSON.parse(v)}catch{return null}};
@@ -15,11 +16,26 @@ export function normalizePreset(d,x){
  for(const p of d.platforms){const o=d.overrides?.[p]??{};if(typeof o!=='object'||Array.isArray(o))throw x.error('Override invalid.');overrides[p]={title:str(o.title??'',100,x),caption:str(o.caption??'',4500,x)}}
  return {...v,platforms:d.platforms,privacy:d.privacy,accountId:d.accountId||'legacy',title:str(d.title??'',100,x),caption:str(d.caption??'',4500,x),overrides};
 }
+export async function presetRows(e,x){
+ const rows=await x.all(e,"SELECT key,value FROM settings WHERE key LIKE 'studio:preset:%' ORDER BY key LIMIT 100");
+ return rows.flatMap(r=>{const v=parse(r.value);return v?[{...v,id:r.key.slice(prefix.length)}]:[]}).sort((a,b)=>Number(b.favorite)-Number(a.favorite)||a.name.localeCompare(b.name));
+}
+// Same four placeholders as the Composer. Only title/caption, never preset rights,
+// privacy, account, platform additions, or schedule.
+export function privatePresetMetadata(raw,platform,media,meta,x){
+ const preset=normalizePreset(parse(raw),x);
+ if(preset.kind!=='publishing'||!preset.platforms.includes(platform))throw x.error('Preset publishing tidak mendukung platform ini.');
+ const title=media.name.replace(/\.[^.]+$/,'').slice(0,100)||'Untitled clip';
+ const ctx={title,filename:media.name,source:meta.source||media.source||'',tags:meta.tags||''};
+ const expand=v=>String(v||'').replace(/\{\{(title|filename|source|tags)\}\}/g,(_,k)=>ctx[k]||'');
+ const o=preset.overrides[platform]||{},nextTitle=expand(o.title||preset.title)||title,caption=expand(o.caption||preset.caption);
+ if(nextTitle.length>100||caption.length>4500)throw x.error('Hasil ekspansi preset melebihi batas metadata.');
+ return {presetName:preset.name,title:nextTitle,caption};
+}
 export async function presetRoute(req,e,x,u){
  const p=u.pathname,method=req.method;
  if(p==='/api/studio/presets'&&method==='GET'){
-  const rows=await x.all(e,"SELECT key,value FROM settings WHERE key LIKE 'studio:preset:%' ORDER BY key LIMIT 100");
-  return {rows:rows.flatMap(r=>{const v=parse(r.value);return v?[{...v,id:r.key.slice(prefix.length)}]:[]}).sort((a,b)=>Number(b.favorite)-Number(a.favorite)||a.name.localeCompare(b.name))};
+  return {rows:await presetRows(e,x)};
  }
  if(p==='/api/studio/presets'&&method==='POST'){
   const d=await x.body(req);

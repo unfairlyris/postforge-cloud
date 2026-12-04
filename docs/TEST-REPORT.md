@@ -22,3 +22,6 @@ At commit ac0d69b4c9321a4e0512124c76c86e2bb75d34d0: 35/35 Node tests, 9/9 Python
 
 
 0.7.36 commit 38b5b5e080a831ad5251dfa53c70bbe420f1e2df: all four checks successful (48 Node, 17 Python per OS, Chromium, Workers Build). 0.7.37 adds library action fixture and browser regressions; check exact commit CI before acceptance.
+
+
+0.7.37 commit 84b84e2432df3583ae0b7932b6ea270959074cfc: all four checks successful; 49 Node and 17 Python each OS. 0.7.38 adds advanced action fixture and palette tests; verify exact SHA CI before acceptance.
