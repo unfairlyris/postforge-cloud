@@ -49,3 +49,6 @@ At commit ac0d69b4c9321a4e0512124c76c86e2bb75d34d0: 35/35 Node tests, 9/9 Python
 
 
 0.7.45 navigation VM regression detected a removed youtubeStats panel reference in settings preferences. 0.7.46 replaces it with navigation to the existing Analytics page; no duplicate panel. Recheck CI on exact SHA.
+
+
+0.7.47 adds migration upgrade/tombstone/disconnect isolation and unsupported-platform/no-fetch tests (`tests/analytics-platforms.test.mjs`). Baseline 0.7.46 exact SHA 3d88e485b30175c56882bb7208f988d545f0bfbe: four checks passed. New CI pending; no live calls or production migration.

@@ -1,4 +1,6 @@
-# PostForge Cloud / 0.7.46
+# PostForge Cloud / 0.7.47
+
+Current checkpoint: 07C.2a analytics capability/schema foundation. YouTube analytics remains supported; Meta and TikTok publishing adapters are experimental, and their analytics are not implemented. Migration 0009 is code only, not an instruction to bootstrap or migrate production. R2 remains disabled/deferred.
 
 **Studio extension:** see [STUDIO-API.md](docs/STUDIO-API.md) for current capabilities, read-only API keys, worker heartbeat, YouTube statistics and known limitations. Automatic cleanup defaults OFF unless enabled by the owner. v0.3.0 adds bulk operations, draft-generating rules, drag-and-drop planner, optional AI Studio and YouTube Analytics, metadata backup/limited restore, dark theme, and an optional folder watcher. Legacy setup instructions below remain relevant.
 

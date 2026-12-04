@@ -1,5 +1,7 @@
 // Explicit owner refresh only. Source-specific metrics; no revenue or inferred publication.
 import {wallStamp} from './timezone.js';
+import {metaSnapshot} from './meta.js';
+import {tiktokSnapshot} from './tiktok.js';
 const retention=30*86400,cacheTTL=900,capacity=2000,dayCap=60;
 const metrics=['views','estimatedMinutesWatched','averageViewDuration','averageViewPercentage','subscribersGained'];
 const metricInfo=[{id:'views',unit:'count'},{id:'estimatedMinutesWatched',unit:'minutes'},{id:'averageViewDuration',unit:'seconds'},{id:'averageViewPercentage',unit:'percent'},{id:'subscribersGained',unit:'count'}];
@@ -12,6 +14,20 @@ const number=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0?v:null;
 const oauthKey=a=>a==='legacy'?'youtube':'youtube:'+a;
 const accountExpr="COALESCE((SELECT value FROM settings WHERE key='studio:post-account:'||posts.id),'legacy')";
 const ready=async(e,x)=>!!await x.one(e,"SELECT name FROM sqlite_master WHERE type='table' AND name='analytics_snapshots'");
+const multiReady=async(e,x)=>!!await x.one(e,"SELECT name FROM sqlite_master WHERE type='index' AND name='analytics_platform_lookup'");
+const platforms=['youtube','instagram','facebook','tiktok'];
+function requirePlatform(platform,x){
+ if(!platforms.includes(platform))throw x.error('Platform analytics invalid.');
+ if(platform!=='youtube')throw x.error('Analytics platform belum tersedia. Periksa capability dan scope.',503);
+}
+async function capabilities(e,x,accounts){
+ const [meta,tt]=await Promise.all([metaSnapshot(e,x),tiktokSnapshot(e,x)]);
+ return [
+  {id:'youtube',status:'supported',accounts,requiredScopes:['youtube.readonly','yt-analytics.readonly'],scopesVerified:false},
+  ...['instagram','facebook'].map(id=>({id,status:'not_implemented',configured:meta.configured,accounts:meta.accounts.filter(a=>a.platform===id).map(a=>({accountId:a.id,title:a.title,connected:a.connected,target:a.target})),requiredScopes:id==='instagram'?['instagram_manage_insights','instagram_basic','pages_read_engagement']:['read_insights','pages_read_engagement'],scopesVerified:false,reason:id==='instagram'?'Scope Insights dan identitas media belum terverifikasi.':'Scope Insights, tugas ANALYZE dan identitas video belum terverifikasi.'})),
+  {id:'tiktok',status:'not_implemented',configured:tt.configured,accounts:tt.accounts.map(a=>({accountId:a.id,title:a.title,connected:a.connected})),requiredScopes:['video.list'],scopesVerified:false,reason:'Login Inbox tidak meminta video.list; publish ID bukan ID video publik.'}
+ ];
+}
 export async function cleanupAnalytics(e,x){
  if(!await ready(e,x))return;
  await x.run(e,"DELETE FROM analytics_snapshots WHERE id IN (SELECT id FROM analytics_snapshots WHERE created<=? ORDER BY created LIMIT 100)",x.now()-retention);
@@ -48,19 +64,20 @@ export async function analyticsRoute(req,e,x,u){
  const p=u.pathname,method=req.method,t=x.now();
  if(method==='GET'&&p==='/api/studio/analytics'){
   const enabled=e.ENABLE_YOUTUBE_ANALYTICS==='1',available=await ready(e,x),accounts=await x.accountList(e);
-  return {ready:available,enabled,accounts,platforms:[{id:'youtube',status:'supported'},{id:'instagram',status:'not_implemented'},{id:'facebook',status:'not_implemented'},{id:'tiktok',status:'not_implemented'}],retentionDays:30,cacheSeconds:cacheTTL,refreshLimit:dayCap,metrics:metricInfo};
+  return {ready:available,multiPlatformReady:await multiReady(e,x),enabled,accounts,platforms:await capabilities(e,x,accounts),retentionDays:30,cacheSeconds:cacheTTL,refreshLimit:dayCap,metrics:metricInfo};
  }
+ if(method==='GET')requirePlatform(u.searchParams.get('platform')??'youtube',x);
  if(!await ready(e,x))throw x.error('Migration Analytics 0008 belum diterapkan.',503);
  if(method==='GET'&&p==='/api/studio/analytics/history'){
   const a=u.searchParams.get('accountId')||'legacy',offset=Number(u.searchParams.get('offset')||0);
   if(!valid(a)||!Number.isSafeInteger(offset)||offset<0||offset>=capacity||offset%20!==0)throw x.error('Filter invalid.');
   if(!await x.one(e,'SELECT key FROM oauth WHERE key=?',oauthKey(a)))return {rows:[],offset,hasMore:false,connected:false};
-  const rows=await x.all(e,"SELECT id,platform,account_id,channel_id,scope,remote_id,start_date,end_date,created,fetched_at,state,reason,NULL AS data_json FROM analytics_snapshots WHERE account_id=? AND created>? AND COALESCE(reason,'')!='disconnected' ORDER BY created DESC,id DESC LIMIT 21 OFFSET ?",a,t-retention,offset);
+  const rows=await x.all(e,"SELECT id,platform,account_id,channel_id,scope,remote_id,start_date,end_date,created,fetched_at,state,reason,NULL AS data_json FROM analytics_snapshots WHERE platform='youtube' AND account_id=? AND created>? AND COALESCE(reason,'')!='disconnected' ORDER BY created DESC,id DESC LIMIT 21 OFFSET ?",a,t-retention,offset);
   return {rows:rows.slice(0,20).map(publicSnapshot),offset,hasMore:rows.length>20,connected:true};
  }
  if(method==='GET'&&p==='/api/studio/analytics/detail'){
   const id=u.searchParams.get('id');if(!valid(id))throw x.error('ID invalid.');
-  const row=await x.one(e,"SELECT * FROM analytics_snapshots WHERE id=? AND created>? AND COALESCE(reason,'')!='disconnected' AND EXISTS(SELECT 1 FROM oauth WHERE key=CASE WHEN analytics_snapshots.account_id='legacy' THEN 'youtube' ELSE 'youtube:'||analytics_snapshots.account_id END)",id,t-retention);
+  const row=await x.one(e,"SELECT * FROM analytics_snapshots WHERE id=? AND platform='youtube' AND created>? AND COALESCE(reason,'')!='disconnected' AND EXISTS(SELECT 1 FROM oauth WHERE key=CASE WHEN analytics_snapshots.account_id='legacy' THEN 'youtube' ELSE 'youtube:'||analytics_snapshots.account_id END)",id,t-retention);
   if(!row)throw x.error('Snapshot tidak tersedia.',404);return publicSnapshot(row);
  }
  if(method==='GET'&&p==='/api/studio/analytics/videos'){
@@ -68,17 +85,18 @@ export async function analyticsRoute(req,e,x,u){
   return {rows:await x.one(e,'SELECT key FROM oauth WHERE key=?',oauthKey(a))?await targets(e,x,a):[]};
  }
  if(method!=='POST'||!['/api/studio/analytics','/api/studio/youtube'].includes(p))throw x.error('Not found.',404);
- const d=await x.body(req),s=selection(p==='/api/studio/youtube'?{...d,scope:'lifetime'}:d,t,x);
+ const d=await x.body(req);requirePlatform(d.platform??'youtube',x);
+ const s=selection(p==='/api/studio/youtube'?{...d,scope:'lifetime'}:d,t,x);
  if(d.confirm!==true)throw x.error('Konfirmasi refresh YouTube wajib.');
  if(s.scope!=='lifetime'&&e.ENABLE_YOUTUBE_ANALYTICS!=='1')throw x.error('Analytics API/scope belum diaktifkan.',503);
  const key=oauthKey(s.accountId),oauth=await x.one(e,'SELECT value FROM oauth WHERE key=?',key);
  if(!oauth)throw x.error('Akun tidak terhubung.',409);
  const local=await targets(e,x,s.accountId);
  if(s.scope==='video'&&!local.some(r=>r.remote_id===s.remoteId))throw x.error('Video bukan target akun terdaftar atau di luar 50 terbaru.',409);
- const prior=await x.one(e,"SELECT * FROM analytics_snapshots WHERE account_id=? AND scope=? AND remote_id=? AND start_date=? AND end_date=? AND state='ready' AND created>? AND fetched_at>? ORDER BY fetched_at DESC,id DESC LIMIT 1",s.accountId,s.scope,s.remoteId,s.start,s.end,t-retention,t-cacheTTL);
+ const prior=await x.one(e,"SELECT * FROM analytics_snapshots WHERE platform='youtube' AND account_id=? AND scope=? AND remote_id=? AND start_date=? AND end_date=? AND state='ready' AND created>? AND fetched_at>? ORDER BY fetched_at DESC,id DESC LIMIT 1",s.accountId,s.scope,s.remoteId,s.start,s.end,t-retention,t-cacheTTL);
  if(prior)return {...publicSnapshot(prior),cached:true};
  await cleanupAnalytics(e,x);
- const id=x.id(),claim=await x.run(e,"INSERT INTO analytics_snapshots(id,platform,account_id,scope,remote_id,start_date,end_date,created,state) SELECT ?,'youtube',?,?,?,?,?,?,'reserved' WHERE EXISTS(SELECT 1 FROM oauth WHERE key=? AND value=?) AND (SELECT COUNT(*) FROM analytics_snapshots)<2000 AND (SELECT COUNT(*) FROM analytics_snapshots WHERE created>?)<60 AND NOT EXISTS(SELECT 1 FROM analytics_snapshots WHERE account_id=? AND created>?)",id,s.accountId,s.scope,s.remoteId,s.start,s.end,t,key,oauth.value,t-86400,s.accountId,t-60);
+ const id=x.id(),claim=await x.run(e,"INSERT INTO analytics_snapshots(id,platform,account_id,scope,remote_id,start_date,end_date,created,state) SELECT ?,'youtube',?,?,?,?,?,?,'reserved' WHERE EXISTS(SELECT 1 FROM oauth WHERE key=? AND value=?) AND (SELECT COUNT(*) FROM analytics_snapshots)<2000 AND (SELECT COUNT(*) FROM analytics_snapshots WHERE created>?)<60 AND NOT EXISTS(SELECT 1 FROM analytics_snapshots WHERE platform='youtube' AND account_id=? AND created>?)",id,s.accountId,s.scope,s.remoteId,s.start,s.end,t,key,oauth.value,t-86400,s.accountId,t-60);
  if(!claim.meta?.changes)throw x.error('Refresh dibatasi (60 detik per akun, 60/24 jam workspace) atau kapasitas penuh.',429);
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),20000);
  try{
