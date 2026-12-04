@@ -67,3 +67,6 @@ At commit ac0d69b4c9321a4e0512124c76c86e2bb75d34d0: 35/35 Node tests, 9/9 Python
 
 
 0.7.51 4/4 CI green at 6f2e822fba72bfd68f7676d531f7c23c8a3d5aba (66 Node, 17 Linux Python). 0.7.52 adds social ranking, receipt mapping and browser checks; exact SHA CI required.
+
+
+0.7.52 exact SHA 2ff15009cc575ed2df2c0ce3abd56e3677f1d18c all 4 CI green (67 Node, 17 Linux Python). 0.7.53 adds reconciliation transaction/owner guards and browser test; exact SHA CI required.

@@ -1491,3 +1491,31 @@ test('YouTube analytics snapshots are scoped, nullable, cached, bounded and remo
   assert.equal(db.prepare("SELECT reason FROM analytics_snapshots WHERE id=?").get(snap.id).reason,'disconnected');
  }finally{ytChannel='UC_mock_channel'}
 });
+
+test('AI reconciliation is owner-only, evidence-bound, atomic and never refunds or replays',async()=>{
+ const {e,db}=setup(),path='/api/studio/ai',now=Math.floor(Date.now()/1000);delete e.MEDIA;
+ let network=0;e.PF_FETCH=async()=>{network++;throw Error('unexpected fetch')};
+ Object.assign(e,{OPENAI_API_KEY:'fixture-secret',OPENAI_MODEL:'fixture',OPENAI_INPUT_MICROS_PER_MILLION:'1000000',OPENAI_OUTPUT_MICROS_PER_MILLION:'2000000'});
+ const post=(suffix,data,auth=owner,headers={})=>call(e,path+suffix,{method:'POST',data,auth,headers});
+ db.exec(readFileSync(new URL('../migrations/0007_ai_usage.sql',import.meta.url),'utf8'));
+ const insert=(id,state,updated,reason)=>db.prepare("INSERT INTO ai_usage(id,fingerprint,provider,model,day,month,created,updated,state,reserved_tokens,reserved_micros,tokens,micros,reason) VALUES(?,'fp','openai','fixture',?,?,?,?,?,100,200,150,300,?)").run(id,new Date(now*1000).toISOString().slice(0,10),new Date(now*1000).toISOString().slice(0,7),updated,updated,state,reason);
+ insert('over-a','unknown',now-700,'reservation_exceeded');insert('over-b','unknown',now-700,'reservation_exceeded');insert('active','reserved',now,null);insert('stale','reserved',now-700,null);
+ const payload={id:'over-a',expectedState:'unknown',expectedUpdated:now-700,expectedTokens:150,expectedMicros:300,observedTokens:10,observedMicros:20,evidenceKind:'provider_record',evidenceRef:'audit-1',confirm:true};
+ assert.equal((await post('/history/reconcile',payload)).status,503);
+ db.exec(readFileSync(new URL('../migrations/0012_ai_reconciliation.sql',import.meta.url),'utf8'));
+ const status=await(await call(e,path)).json();assert.equal(status.policy.enabled,false);assert.equal(status.reconciliationReady,true);assert.equal(status.usage.blocked,true);
+ assert.equal((await post('/history/reconcile',payload,null)).status,401);
+ assert.equal((await post('/history/reconcile',payload,owner,{origin:'https://evil.example'})).status,403);
+ assert.equal((await post('/history/reconcile',{...payload,confirm:false})).status,400);
+ assert.equal((await post('/history/reconcile',{...payload,expectedTokens:151})).status,409);
+ assert.equal((await post('/history/reconcile',{...payload,id:'active',expectedState:'reserved',expectedUpdated:now})).status,409);
+ const v=await(await post('/history/reconcile',payload)).json();assert.equal(v.usage.tokens,150);assert.equal(v.usage.micros,300);assert.equal(v.usage.state,'unknown');assert.equal(v.usage.reason,'reservation_exceeded');assert.equal(v.usage.reconcilable,false);assert.equal(v.reconciliation.ownerAttested,true);assert.equal(v.totals.blocked,true);
+ assert.equal((await post('/history/reconcile',payload)).status,409);
+ const second=await(await post('/history/reconcile',{...payload,id:'over-b',observedTokens:200,observedMicros:400,evidenceRef:'audit-2'})).json();assert.equal(second.usage.tokens,200);assert.equal(second.usage.micros,400);assert.equal(second.totals.blocked,false);
+ const stale=await(await post('/history/reconcile',{...payload,id:'stale',expectedState:'reserved',evidenceRef:'audit-stale'})).json();assert.equal(stale.usage.state,'unknown');assert.equal(stale.usage.reason,'owner_stale_reserved');
+ const d=await(await call(e,path+'/history/detail?id=over-a')).json();assert.equal(d.reconciliation.previousTokens,150);assert.equal(d.reconciliation.observedTokens,10);assert.equal(d.result,null);
+ assert.throws(()=>db.exec("DELETE FROM ai_usage_reconciliation WHERE id='over-a'"));assert.throws(()=>db.exec("UPDATE ai_usage_reconciliation SET observed_tokens=0 WHERE id='over-a'"));
+ const input={provider:'openai',transcript:'fixture',language:'Indonesia'},pre=await(await post('/preview',input)).json();assert.equal(pre.allowed,false);
+ assert.equal((await post('',{...input,id:'over-a',fingerprint:pre.fingerprint,confirm:true})).status,409);assert.equal(network,0);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM ai_usage').get().n,4);db.close();
+});

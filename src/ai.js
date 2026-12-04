@@ -15,6 +15,12 @@ function providers(e){
 export const aiConfigured=e=>providers(e).some(p=>p.configured);
 const publicProviders=e=>providers(e).map(({id,name,model,configured,priced,inputRate,outputRate,pricing})=>({id,name,model:configured?model:null,configured,priced,inputRate,outputRate,pricing,capabilities:['title','caption','hook','hashtags','summary'],maxOutput}));
 const ready=async(e,x)=>!!await x.one(e,"SELECT name FROM sqlite_master WHERE type='table' AND name='ai_usage'");
+const reconcileReady=async(e,x)=>!!await x.one(e,"SELECT name FROM sqlite_master WHERE type='table' AND name='ai_usage_reconciliation'")&&(await x.one(e,"SELECT COUNT(*) n FROM sqlite_master WHERE type='trigger' AND name IN ('ai_reconciliation_fence','ai_reconciliation_apply','ai_reconciliation_no_update','ai_reconciliation_no_delete')"))?.n===4;
+const overrunWhere=enabled=>"reason='reservation_exceeded'"+(enabled?" AND NOT EXISTS(SELECT 1 FROM ai_usage_reconciliation r WHERE r.id=ai_usage.id)":"");
+const ledgerSelect=enabled=>enabled?"SELECT a.*,r.checked_at AS reconciled_at FROM ai_usage a LEFT JOIN ai_usage_reconciliation r ON r.id=a.id":"SELECT * FROM ai_usage";
+const eligibleReconcile=(r,t)=>!r.reconciled_at&&(r.state==='unknown'||r.state==='reserved'&&r.updated<=t-600);
+function ledgerRow(r,t,enabled){return {...publicRow(r),reconciledAt:r.reconciled_at??null,reconcilable:enabled&&eligibleReconcile(r,t)}}
+function reconciliationEvidence(r){return r?{checkedAt:r.checked_at,previousState:r.previous_state,previousUpdated:r.previous_updated,previousReason:r.previous_reason,previousTokens:r.previous_tokens,previousMicros:r.previous_micros,observedTokens:r.observed_tokens,observedMicros:r.observed_micros,evidenceKind:r.evidence_kind,evidenceRef:r.evidence_ref,ownerAttested:true}:null}
 async function policy(e,x){const row=await x.one(e,'SELECT value FROM settings WHERE key=?',key);return {raw:row?.value??null,value:parse(row?.value)||defaults}}
 function periods(t){const day=new Date(t*1000).toISOString().slice(0,10);return {day,month:day.slice(0,7)}}
 function estimateCost(input,output,p){return Math.ceil((input*p.inputRate+output*p.outputRate)/1000000)}
@@ -46,11 +52,12 @@ async function fingerprint(x,plan,p,v){
 }
 async function totals(e,x,t){const {day,month}=periods(t);
  const sum=period=>x.one(e,"SELECT COUNT(*) requests,COALESCE(SUM(tokens),0) tokens,COALESCE(SUM(micros),0) micros FROM ai_usage WHERE "+(period==='day'?'day':'month')+"=?",period==='day'?day:month);
- const [daily,monthly,all,blocked]=await Promise.all([sum('day'),sum('month'),x.one(e,'SELECT COUNT(*) n FROM ai_usage'),x.one(e,"SELECT id FROM ai_usage WHERE reason='reservation_exceeded' LIMIT 1")]);
- return {day,month,daily,monthly,records:all.n,blocked:!!blocked};
+ const reconciliationReady=await reconcileReady(e,x);
+ const [daily,monthly,all,blocked]=await Promise.all([sum('day'),sum('month'),x.one(e,'SELECT COUNT(*) n FROM ai_usage'),x.one(e,'SELECT id FROM ai_usage WHERE '+overrunWhere(reconciliationReady)+' LIMIT 1')]);
+ return {day,month,daily,monthly,records:all.n,blocked:!!blocked,reconciliationReady};
 }
 const publicRow=r=>({id:r.id,provider:r.provider,model:r.model,state:r.state,created:r.created,updated:r.updated,reservedTokens:r.reserved_tokens,reservedMicros:r.reserved_micros,tokens:r.tokens,micros:r.micros,inputTokens:r.input_tokens,outputTokens:r.output_tokens,reason:r.reason,hasResult:!!r.result_json});
-async function snapshot(e,x){const p=await policy(e,x),available=await ready(e,x);return {ready:available,policy:p.value,providers:publicProviders(e),...await promptCatalog(e,x,templates),batches:available?await batchCatalog(e,x):[],targets,tones,maxInput,maxOutput,capacity,usage:available?await totals(e,x,x.now()):null,rows:available?(await x.all(e,"SELECT * FROM ai_usage ORDER BY created DESC,id DESC LIMIT 20")).map(publicRow):[]}}
+async function snapshot(e,x){const p=await policy(e,x),available=await ready(e,x),usage=available?await totals(e,x,x.now()):null,reconciliationReady=usage?.reconciliationReady===true;return {ready:available,reconciliationReady,policy:p.value,providers:publicProviders(e),...await promptCatalog(e,x,templates),batches:available?await batchCatalog(e,x):[],targets,tones,maxInput,maxOutput,capacity,usage,rows:available?(await x.all(e,ledgerSelect(reconciliationReady)+" ORDER BY created DESC,id DESC LIMIT 20")).map(r=>ledgerRow(r,x.now(),reconciliationReady)):[]}}
 function providerFor(e,d,x){const p=providers(e).find(p=>p.id===(d.provider??'openai'));if(!p)throw x.error('Provider tidak diizinkan.');if(!p.configured||!p.priced)throw x.error('Provider/model atau tarif ceiling belum dikonfigurasi.',503);return p}
 function eligible(v,usage,plan){
  return v.enabled===true&&!usage.blocked&&usage.records<capacity&&usage.daily.requests<v.dayRequests&&usage.monthly.requests<v.monthRequests&&usage.daily.tokens+plan.tokens<=v.dayTokens&&usage.monthly.tokens+plan.tokens<=v.monthTokens&&usage.daily.micros+plan.micros<=v.dayCents*10000&&usage.monthly.micros+plan.micros<=v.monthCents*10000;
@@ -80,17 +87,29 @@ export async function aiRoute(req,e,x,u){
  if(req.method==='GET'&&path==='/api/studio/ai/history'){
   if(!await ready(e,x))throw x.error('Migration AI 0007 belum diterapkan.',503);
   const offset=Number(u.searchParams.get('offset')||0);if(!safeInt(offset,0,9980)||offset%20!==0)throw x.error('Offset invalid.');
-  const rows=await x.all(e,"SELECT * FROM ai_usage ORDER BY created DESC,id DESC LIMIT 21 OFFSET ?",offset);
-  return {rows:rows.slice(0,20).map(publicRow),offset,hasMore:rows.length>20};
+  const enabled=await reconcileReady(e,x),rows=await x.all(e,ledgerSelect(enabled)+" ORDER BY created DESC,id DESC LIMIT 21 OFFSET ?",offset);
+  return {rows:rows.slice(0,20).map(r=>ledgerRow(r,x.now(),enabled)),offset,hasMore:rows.length>20,reconciliationReady:enabled};
  }
  if(req.method==='GET'&&path==='/api/studio/ai/history/detail'){
   if(!await ready(e,x))throw x.error('Migration AI 0007 belum diterapkan.',503);
   const id=u.searchParams.get('id');if(!validId(id))throw x.error('ID invalid.');
-  const row=await x.one(e,'SELECT * FROM ai_usage WHERE id=?',id);if(!row)throw x.error('Request tidak ditemukan.',404);
-  return {usage:publicRow(row),result:row.result_json?parse(row.result_json):null};
+  const enabled=await reconcileReady(e,x),row=await x.one(e,ledgerSelect(enabled)+(enabled?' WHERE a.id=?':' WHERE id=?'),id);if(!row)throw x.error('Request tidak ditemukan.',404);
+  return {usage:ledgerRow(row,x.now(),enabled),result:row.result_json?parse(row.result_json):null,reconciliation:enabled?reconciliationEvidence(await x.one(e,'SELECT * FROM ai_usage_reconciliation WHERE id=?',id)):null};
  }
  if(req.method!=='POST')throw x.error('Not found.',404);
  const d=await x.body(req);
+ if(path==='/api/studio/ai/history/reconcile'){
+  if(!await ready(e,x)||!await reconcileReady(e,x))throw x.error('Migration AI 0012 diperlukan.',503);
+  if(d.confirm!==true||!validId(d.id)||!['reserved','unknown'].includes(d.expectedState)||!safeInt(d.expectedUpdated,0,Number.MAX_SAFE_INTEGER)||!safeInt(d.expectedTokens,0,200000000)||!safeInt(d.expectedMicros,0,200000000000)||!safeInt(d.observedTokens,0,200000000)||!safeInt(d.observedMicros,0,200000000000)||!['provider_record','support_confirmation'].includes(d.evidenceKind)||typeof d.evidenceRef!=='string'||!/^[A-Za-z0-9_.: -]{1,120}$/.test(d.evidenceRef)||!d.evidenceRef.trim())throw x.error('Konfirmasi, nilai dan referensi bukti non-secret wajib.');
+  const row=await x.one(e,ledgerSelect(true)+' WHERE a.id=?',d.id),t=x.now();
+  if(!row)throw x.error('Request tidak ditemukan.',404);
+  if(!eligibleReconcile(row,t)||row.state!==d.expectedState||row.updated!==d.expectedUpdated||row.tokens!==d.expectedTokens||row.micros!==d.expectedMicros)throw x.error('Ledger berubah, masih aktif, atau sudah direkonsiliasi.',409);
+  // INSERT and accounting update happen atomically in the migration trigger; no refund, no new generation.
+  const result=await x.run(e,"INSERT OR IGNORE INTO ai_usage_reconciliation(id,checked_at,previous_state,previous_updated,previous_reason,previous_tokens,previous_micros,observed_tokens,observed_micros,evidence_kind,evidence_ref) SELECT id,?,state,updated,reason,tokens,micros,?,?,?,? FROM ai_usage WHERE id=? AND state=? AND updated=? AND tokens=? AND micros=? AND (state='unknown' OR (state='reserved' AND updated<=?)) AND NOT EXISTS(SELECT 1 FROM ai_usage_reconciliation r WHERE r.id=ai_usage.id)",t,d.observedTokens,d.observedMicros,d.evidenceKind,d.evidenceRef.trim(),d.id,d.expectedState,d.expectedUpdated,d.expectedTokens,d.expectedMicros,t-600);
+  if(!result.meta?.changes)throw x.error('Ledger berubah.',409);
+  const saved=await x.one(e,ledgerSelect(true)+' WHERE a.id=?',d.id);
+  return {usage:ledgerRow(saved,t,true),reconciliation:reconciliationEvidence(await x.one(e,'SELECT * FROM ai_usage_reconciliation WHERE id=?',d.id)),totals:await totals(e,x,t)};
+ }
  if(path==='/api/studio/ai/history/delete'){
   if(d.confirm!==true||!validId(d.id))throw x.error('Konfirmasi penghapusan hasil wajib.');
   if(!await ready(e,x))throw x.error('Migration AI 0007 belum diterapkan.',503);
@@ -122,7 +141,7 @@ export async function aiRoute(req,e,x,u){
  const existing=await x.one(e,'SELECT * FROM ai_usage WHERE id=?',d.id);
  if(existing){if(existing.fingerprint!==fp)throw x.error('Request ID telah digunakan.',409);if(existing.state==='succeeded'&&existing.result_json)return {...parse(existing.result_json),usage:publicRow(existing),replayed:true};throw x.error('Request telah dikirim atau status tidak pasti; tidak diulang otomatis.',409)}
  if(!eligible(v.value,usage,plan))throw x.error('AI nonaktif, quota/budget habis, atau perlu rekonsiliasi.',409);
- const guard=" AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?) AND NOT EXISTS(SELECT 1 FROM ai_usage WHERE reason='reservation_exceeded') AND (SELECT COUNT(*) FROM ai_usage)<"+capacity+" AND (SELECT COUNT(*) FROM ai_usage WHERE day=?)<? AND (SELECT COUNT(*) FROM ai_usage WHERE month=?)<? AND (SELECT COALESCE(SUM(tokens),0) FROM ai_usage WHERE day=?)+?<=? AND (SELECT COALESCE(SUM(tokens),0) FROM ai_usage WHERE month=?)+?<=? AND (SELECT COALESCE(SUM(micros),0) FROM ai_usage WHERE day=?)+?<=? AND (SELECT COALESCE(SUM(micros),0) FROM ai_usage WHERE month=?)+?<=?";
+ const guard=" AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?) AND NOT EXISTS(SELECT 1 FROM ai_usage WHERE "+overrunWhere(usage.reconciliationReady)+") AND (SELECT COUNT(*) FROM ai_usage)<"+capacity+" AND (SELECT COUNT(*) FROM ai_usage WHERE day=?)<? AND (SELECT COUNT(*) FROM ai_usage WHERE month=?)<? AND (SELECT COALESCE(SUM(tokens),0) FROM ai_usage WHERE day=?)+?<=? AND (SELECT COALESCE(SUM(tokens),0) FROM ai_usage WHERE month=?)+?<=? AND (SELECT COALESCE(SUM(micros),0) FROM ai_usage WHERE day=?)+?<=? AND (SELECT COALESCE(SUM(micros),0) FROM ai_usage WHERE month=?)+?<=?";
  const extraGuard=(resolved?.guardKey?" AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)":"")+(batch?" AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?) AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?) AND EXISTS(SELECT 1 FROM media WHERE id=? AND state IN ('review','approved') AND NOT EXISTS(SELECT 1 FROM settings WHERE key IN ('studio:trash:'||media.id,'studio:deleting:'||media.id)))":"");
  const extraArgs=[...(resolved?.guardKey?[resolved.guardKey,resolved.guardRaw]:[]),...(batch?[batch.guardKey,batch.guardRaw,batch.sourceKey,batch.sourceRaw,batch.mediaId]:[])];
  const q=v.value,res=await x.run(e,"INSERT OR IGNORE INTO ai_usage(id,fingerprint,provider,model,day,month,created,updated,state,reserved_tokens,reserved_micros,tokens,micros) SELECT ?,?,?,?,?,?,?,?,'reserved',?,?,?,? WHERE 1=1"+guard+extraGuard,d.id,fp,p.id,p.model,usage.day,usage.month,t,t,plan.tokens,plan.micros,plan.tokens,plan.micros,key,v.raw,usage.day,q.dayRequests,usage.month,q.monthRequests,usage.day,plan.tokens,q.dayTokens,usage.month,plan.tokens,q.monthTokens,usage.day,plan.micros,q.dayCents*10000,usage.month,plan.micros,q.monthCents*10000,...extraArgs);
@@ -140,7 +159,7 @@ export async function aiRoute(req,e,x,u){
   if(actual.i>plan.inputReserve||actual.o>maxOutput||micros>plan.micros){reason='reservation_exceeded';throw Error(reason)}
   result=outputOf(out,p,plan);if(!result){state='failed';reason='invalid_output';throw Error(reason)}
   state='succeeded';reason=null;
- }catch{if(controller.signal.aborted)reason='timeout';}finally{clearTimeout(timer)}
+ }catch{if(controller.signal.aborted&&reason!=='reservation_exceeded')reason='timeout';}finally{clearTimeout(timer)}
  const settled=await x.run(e,"UPDATE ai_usage SET state=?,updated=?,tokens=?,micros=?,input_tokens=?,output_tokens=?,reason=?,result_json=? WHERE id=? AND state='reserved' AND fingerprint=?",state,x.now(),tokens,micros,actual?.i??null,actual?.o??null,reason,result&&state==='succeeded'?JSON.stringify(result):null,d.id,fp);
  if(!settled.meta?.changes)throw x.error('Status AI tidak pasti; jangan kirim ulang.',503);
  if(state!=='succeeded')throw x.error('AI tidak selesai ('+reason+'). Reservasi/usage tercatat; tidak diulang otomatis.',502);
