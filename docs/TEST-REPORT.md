@@ -76,3 +76,6 @@ At commit ac0d69b4c9321a4e0512124c76c86e2bb75d34d0: 35/35 Node tests, 9/9 Python
 
 
 0.7.53 test-only fix d49dc612432e64da27acf82bf073a5fb5735ee7a passed all 4 CI. 0.7.54 adds retention/export tests; exact SHA CI required.
+
+
+0.7.54 SHA 850020299119feab1d19c0c8de8820fe24c98e37 all four CI green; Node 69, Python 17. 0.7.55 retirement tests require exact SHA CI.

@@ -1452,6 +1452,10 @@ test('AI durable prompt revisions and batch snapshots: no duplicate charges, can
  assert.equal((await post('/templates',{action:'archive',id:'test-prompt',revision:2,confirm:true})).status,200);
  assert.equal((await post('/preview',{...stale,template:'custom-test-prompt-v2'})).status,409);
  assert.ok(!db.prepare("SELECT value FROM settings WHERE key='studio:ai-batch:batch-1'").get().value.includes('Source batch-a'));
+ const retired=await post('/templates',{action:'retire',id:'test-prompt',revision:2,confirm:true});assert.equal(retired.status,200);const pt=JSON.parse(db.prepare("SELECT value FROM settings WHERE key='studio:ai-prompt:test-prompt'").get().value);assert.equal(pt.retired,true);assert.equal(pt.versions,undefined);assert.equal((await post('/templates',prompt)).status,409);
+ const bt=await post('/batches',{action:'retire',id:'batch-1',revision:2,confirm:true});assert.equal(bt.status,200);const saved=JSON.parse(db.prepare("SELECT value FROM settings WHERE key='studio:ai-batch:batch-1'").get().value);assert.equal(saved.retired,true);assert.equal(saved.items[0].requestId,item.requestId);assert.equal(saved.items[0].name,undefined);assert.equal(saved.items[0].digest,undefined);assert.equal(saved.items[0].mediaId,undefined);assert.equal((await post('/batches',batch)).status,409);assert.equal((await call(e,path+'/batches/item?id=batch-1&mediaId=batch-a')).status,409);snap=await(await call(e,path)).json();assert.equal(snap.customTemplates.length,0);assert.equal(snap.batches.length,0);assert.equal(db.prepare('SELECT COUNT(*) n FROM ai_usage').get().n,1);
+ const pending=await(await post('/batches',{...batch,id:'batch-2',ids:['batch-a']})).json();assert.equal(pending.retirable,false);assert.equal((await post('/batches',{action:'retire',id:'batch-2',revision:1,confirm:true})).status,409);
+ assert.equal((await post('/templates',{...prompt,id:'active-prompt'})).status,200);assert.equal((await post('/templates',{action:'retire',id:'active-prompt',revision:1,confirm:true})).status,409);
  assert.equal(calls,1);
 });
 
