@@ -1,6 +1,6 @@
 import {promptCatalog,resolvePrompt,batchCatalog,bindBatch,workspaceRoute,workspacePath} from './ai-workspace.js';
 // Owner-only AI metadata suggestions. No automatic retry, tools, media upload, or URL input.
-const key='studio:ai-policy',maxInput=16000,maxOutput=1000,capacity=10000;
+const key='studio:ai-policy',maxInput=16000,maxOutput=1000,capacity=10000,resultRetentionDays=30,pruneLimit=50;
 const safeInt=(v,min,max)=>Number.isSafeInteger(v)&&v>=min&&v<=max;
 const modelOK=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,100}$/.test(v);
 const rate=v=>typeof v==='string'&&/^\d{1,10}$/.test(v)&&safeInt(Number(v),1,1000000000)?Number(v):null;
@@ -20,6 +20,7 @@ const overrunWhere=enabled=>"reason='reservation_exceeded'"+(enabled?" AND NOT E
 const ledgerSelect=enabled=>enabled?"SELECT a.*,r.checked_at AS reconciled_at FROM ai_usage a LEFT JOIN ai_usage_reconciliation r ON r.id=a.id":"SELECT * FROM ai_usage";
 const eligibleReconcile=(r,t)=>!r.reconciled_at&&(r.state==='unknown'||r.state==='reserved'&&r.updated<=t-600);
 function ledgerRow(r,t,enabled){return {...publicRow(r),reconciledAt:r.reconciled_at??null,reconcilable:enabled&&eligibleReconcile(r,t)}}
+function accountingRow(r){const {id,provider,model,state,created,updated,reservedTokens,reservedMicros,tokens,micros,inputTokens,outputTokens,reason,hasResult}=publicRow(r);return {id,provider,model,state,created,updated,day:r.day,month:r.month,reservedTokens,reservedMicros,tokens,micros,inputTokens,outputTokens,reason,hasResult,reconciledAt:r.reconciled_at??null}}
 function reconciliationEvidence(r){return r?{checkedAt:r.checked_at,previousState:r.previous_state,previousUpdated:r.previous_updated,previousReason:r.previous_reason,previousTokens:r.previous_tokens,previousMicros:r.previous_micros,observedTokens:r.observed_tokens,observedMicros:r.observed_micros,evidenceKind:r.evidence_kind,evidenceRef:r.evidence_ref,ownerAttested:true}:null}
 async function policy(e,x){const row=await x.one(e,'SELECT value FROM settings WHERE key=?',key);return {raw:row?.value??null,value:parse(row?.value)||defaults}}
 function periods(t){const day=new Date(t*1000).toISOString().slice(0,10);return {day,month:day.slice(0,7)}}
@@ -57,7 +58,7 @@ async function totals(e,x,t){const {day,month}=periods(t);
  return {day,month,daily,monthly,records:all.n,blocked:!!blocked,reconciliationReady};
 }
 const publicRow=r=>({id:r.id,provider:r.provider,model:r.model,state:r.state,created:r.created,updated:r.updated,reservedTokens:r.reserved_tokens,reservedMicros:r.reserved_micros,tokens:r.tokens,micros:r.micros,inputTokens:r.input_tokens,outputTokens:r.output_tokens,reason:r.reason,hasResult:!!r.result_json});
-async function snapshot(e,x){const p=await policy(e,x),available=await ready(e,x),usage=available?await totals(e,x,x.now()):null,reconciliationReady=usage?.reconciliationReady===true;return {ready:available,reconciliationReady,policy:p.value,providers:publicProviders(e),...await promptCatalog(e,x,templates),batches:available?await batchCatalog(e,x):[],targets,tones,maxInput,maxOutput,capacity,usage,rows:available?(await x.all(e,ledgerSelect(reconciliationReady)+" ORDER BY created DESC,id DESC LIMIT 20")).map(r=>ledgerRow(r,x.now(),reconciliationReady)):[]}}
+async function snapshot(e,x){const p=await policy(e,x),available=await ready(e,x),usage=available?await totals(e,x,x.now()):null,reconciliationReady=usage?.reconciliationReady===true;return {ready:available,reconciliationReady,policy:p.value,providers:publicProviders(e),...await promptCatalog(e,x,templates),batches:available?await batchCatalog(e,x):[],targets,tones,maxInput,maxOutput,capacity,resultRetentionDays,pruneLimit,usage,rows:available?(await x.all(e,ledgerSelect(reconciliationReady)+" ORDER BY created DESC,id DESC LIMIT 20")).map(r=>ledgerRow(r,x.now(),reconciliationReady)):[]}}
 function providerFor(e,d,x){const p=providers(e).find(p=>p.id===(d.provider??'openai'));if(!p)throw x.error('Provider tidak diizinkan.');if(!p.configured||!p.priced)throw x.error('Provider/model atau tarif ceiling belum dikonfigurasi.',503);return p}
 function eligible(v,usage,plan){
  return v.enabled===true&&!usage.blocked&&usage.records<capacity&&usage.daily.requests<v.dayRequests&&usage.monthly.requests<v.monthRequests&&usage.daily.tokens+plan.tokens<=v.dayTokens&&usage.monthly.tokens+plan.tokens<=v.monthTokens&&usage.daily.micros+plan.micros<=v.dayCents*10000&&usage.monthly.micros+plan.micros<=v.monthCents*10000;
@@ -84,6 +85,18 @@ export async function aiRoute(req,e,x,u){
  const path=u.pathname;
  if(req.method==='GET'&&path==='/api/studio/ai')return snapshot(e,x);
  if(workspacePath(path)){if(!await ready(e,x))throw x.error('Migration AI 0007 belum diterapkan.',503);return workspaceRoute(req,e,x,u,req.method==='POST'?await x.body(req):null,tones);}
+ if(req.method==='GET'&&path==='/api/studio/ai/history/export'){
+  if(!await ready(e,x))throw x.error('Migration AI 0007 belum diterapkan.',503);
+  const offset=Number(u.searchParams.get('offset')||0);if(!safeInt(offset,0,9980)||offset%20!==0)throw x.error('Offset invalid.');
+  const enabled=await reconcileReady(e,x),rows=await x.all(e,ledgerSelect(enabled)+" ORDER BY created DESC,id DESC LIMIT 21 OFFSET ?",offset);
+  return {format:'postforge-ai-accounting-v1',exportedAt:x.now(),offset,hasMore:rows.length>20,consistentSnapshot:false,units:{tokens:'count',micros:'USD millionths'},note:'Accounted amounts are local reservations/usage, not verified invoices. Export is not a replay or restore manifest.',rows:rows.slice(0,20).map(accountingRow)};
+ }
+ if(req.method==='GET'&&path==='/api/studio/ai/history/prune-preview'){
+  if(!await ready(e,x))throw x.error('Migration AI 0007 belum diterapkan.',503);
+  const cutoff=x.now()-resultRetentionDays*86400;
+  const rows=await x.all(e,"SELECT id,provider,model,created,updated FROM ai_usage WHERE state='succeeded' AND result_json IS NOT NULL AND updated<=? ORDER BY updated,id LIMIT 51",cutoff);
+  return {retentionDays:resultRetentionDays,cutoff,limit:pruneLimit,hasMore:rows.length>pruneLimit,rows:rows.slice(0,pruneLimit)};
+ }
  if(req.method==='GET'&&path==='/api/studio/ai/history'){
   if(!await ready(e,x))throw x.error('Migration AI 0007 belum diterapkan.',503);
   const offset=Number(u.searchParams.get('offset')||0);if(!safeInt(offset,0,9980)||offset%20!==0)throw x.error('Offset invalid.');
@@ -109,6 +122,15 @@ export async function aiRoute(req,e,x,u){
   if(!result.meta?.changes)throw x.error('Ledger berubah.',409);
   const saved=await x.one(e,ledgerSelect(true)+' WHERE a.id=?',d.id);
   return {usage:ledgerRow(saved,t,true),reconciliation:reconciliationEvidence(await x.one(e,'SELECT * FROM ai_usage_reconciliation WHERE id=?',d.id)),totals:await totals(e,x,t)};
+ }
+ if(path==='/api/studio/ai/history/prune'){
+  if(!await ready(e,x))throw x.error('Migration AI 0007 belum diterapkan.',503);
+  if(d.confirm!==true||!Array.isArray(d.ids)||d.ids.length<1||d.ids.length>pruneLimit||new Set(d.ids).size!==d.ids.length||!d.ids.every(validId)||!safeInt(d.cutoff,0,x.now()-resultRetentionDays*86400))throw x.error('Konfirmasi, cutoff dan 1–50 ID unik wajib.');
+  const ids=JSON.stringify(d.ids);
+  const eligible="state='succeeded' AND result_json IS NOT NULL AND updated<=? AND id IN (SELECT value FROM json_each(?))";
+  const result=await x.run(e,"UPDATE ai_usage SET result_json=NULL WHERE "+eligible+" AND (SELECT COUNT(*) FROM ai_usage WHERE "+eligible+")=?",d.cutoff,ids,d.cutoff,ids,d.ids.length);
+  if(result.meta?.changes!==d.ids.length)throw x.error('Daftar hasil berubah. Preview ulang.',409);
+  return {ok:true,pruned:d.ids.length,ids:d.ids,ledgerPreserved:true};
  }
  if(path==='/api/studio/ai/history/delete'){
   if(d.confirm!==true||!validId(d.id))throw x.error('Konfirmasi penghapusan hasil wajib.');

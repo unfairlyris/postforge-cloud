@@ -1,6 +1,6 @@
-# PostForge Cloud / 0.7.53
+# PostForge Cloud / 0.7.54
 
-Current checkpoint: 07E.1 AI owner-attested ledger reconciliation, no refund/replay. Migration 0012 code-only; production migration and provider live acceptance pending. R2 deferred.
+Current checkpoint: 07E.2a explicit AI result retention and accounting-only export; ledger IDs/charges preserved. Prompt/batch retirement pending; migration 0012 and live acceptance pending; R2 deferred.
 
 **Studio extension:** see [STUDIO-API.md](docs/STUDIO-API.md) for current capabilities, read-only API keys, worker heartbeat, YouTube statistics and known limitations. Automatic cleanup defaults OFF unless enabled by the owner. v0.3.0 adds bulk operations, draft-generating rules, drag-and-drop planner, optional AI Studio and YouTube Analytics, metadata backup/limited restore, dark theme, and an optional folder watcher. Legacy setup instructions below remain relevant.
 

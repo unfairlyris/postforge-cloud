@@ -73,3 +73,6 @@ At commit ac0d69b4c9321a4e0512124c76c86e2bb75d34d0: 35/35 Node tests, 9/9 Python
 
 
 0.7.53 original SHA 15c5fe81d0c3bf0dc7285ce03edc17b750901552 backend 68/68, Linux 17/17, Windows and Workers green; browser failed waiting for detached audit form although dialog closed and form hidden. Corrected test to assert hidden, dialog closed, reconciliation completed, unchanged charge and zero provider calls; application unchanged. Exact new SHA CI required.
+
+
+0.7.53 test-only fix d49dc612432e64da27acf82bf073a5fb5735ee7a passed all 4 CI. 0.7.54 adds retention/export tests; exact SHA CI required.

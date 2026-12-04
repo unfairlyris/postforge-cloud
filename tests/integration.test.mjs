@@ -1519,3 +1519,30 @@ test('AI reconciliation is owner-only, evidence-bound, atomic and never refunds 
  assert.equal((await post('',{...input,id:'over-a',fingerprint:pre.fingerprint,confirm:true})).status,409);assert.equal(network,0);
  assert.equal(db.prepare('SELECT COUNT(*) n FROM ai_usage').get().n,4);db.close();
 });
+
+test('AI retention prunes only confirmed old results atomically and exports accounting without content',async()=>{
+ const {e,db}=setup(),path='/api/studio/ai',now=Math.floor(Date.now()/1000),old=now-31*86400;delete e.MEDIA;
+ let network=0;e.PF_FETCH=async()=>{network++;throw Error('unexpected provider fetch')};
+ Object.assign(e,{OPENAI_API_KEY:'fixture-secret',OPENAI_MODEL:'fixture',OPENAI_INPUT_MICROS_PER_MILLION:'1000000',OPENAI_OUTPUT_MICROS_PER_MILLION:'2000000'});
+ const post=(suffix,data,auth=owner,headers={})=>call(e,path+suffix,{method:'POST',data,auth,headers});
+ db.exec(readFileSync(new URL('../migrations/0007_ai_usage.sql',import.meta.url),'utf8'));
+ db.exec(readFileSync(new URL('../migrations/0012_ai_reconciliation.sql',import.meta.url),'utf8'));
+ const insert=(id,state,updated,result)=>db.prepare("INSERT INTO ai_usage(id,fingerprint,provider,model,day,month,created,updated,state,reserved_tokens,reserved_micros,tokens,micros,result_json) VALUES(?,'private-fingerprint','openai','fixture','2026-01-01','2026-01',?,?,?,100,200,150,300,?)").run(id,updated,updated,state,result);
+ insert('old-a','succeeded',old,'{"title":"private-result"}');insert('old-b','succeeded',old,'{"title":"private-result"}');insert('new','succeeded',now,'{"title":"private-result"}');insert('reserved','reserved',old,null);
+ const v=await(await call(e,path+'/history/prune-preview')).json();assert.deepEqual(v.rows.map(r=>r.id),['old-a','old-b']);assert.equal(v.retentionDays,30);
+ const payload={ids:['old-a','old-b'],cutoff:v.cutoff,confirm:true};
+ assert.equal((await post('/history/prune',payload,null)).status,401);
+ assert.equal((await post('/history/prune',payload,owner,{origin:'https://evil.example'})).status,403);
+ assert.equal((await post('/history/prune',{...payload,confirm:false})).status,400);
+ assert.equal((await post('/history/prune',{...payload,ids:['old-a','new']})).status,409);
+ assert.equal((await post('/history/prune',{...payload,ids:['old-a','reserved']})).status,409);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM ai_usage WHERE result_json IS NOT NULL").get().n,3);
+ const exp=await(await call(e,path+'/history/export?offset=0')).json();assert.equal(exp.rows.length,4);assert.equal(exp.rows.find(r=>r.id==='old-a').tokens,150);assert.doesNotMatch(JSON.stringify(exp),/private-result|private-fingerprint|fixture-secret/);
+ assert.equal((await call(e,path+'/history/export?offset=1')).status,400);
+ const pruned=await(await post('/history/prune',payload)).json();assert.equal(pruned.pruned,2);assert.equal(pruned.ledgerPreserved,true);
+ assert.equal((await post('/history/prune',payload)).status,409);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM ai_usage').get().n,4);assert.equal(db.prepare('SELECT SUM(tokens) n FROM ai_usage').get().n,600);
+ const detail=await(await call(e,path+'/history/detail?id=old-a')).json();assert.equal(detail.result,null);assert.equal(detail.usage.state,'succeeded');
+ const input={provider:'openai',transcript:'fixture',language:'Indonesia'},pre=await(await post('/preview',input)).json();assert.equal(pre.allowed,false);
+ assert.equal((await post('',{...input,id:'old-a',fingerprint:pre.fingerprint,confirm:true})).status,409);assert.equal(network,0);db.close();
+});
