@@ -7,9 +7,9 @@ const migrate=(db,n)=>db.exec(readFileSync(new URL('../migrations/'+n+'.sql',imp
 function fixture(){
  const db=new DatabaseSync(':memory:');migrate(db,'0001_init');migrate(db,'0008_analytics_snapshots');
  let network=0;const e={PF_FETCH:async()=>{network++;throw Error('Unexpected provider fetch')}};
- const x={one:async(e,q,...a)=>db.prepare(q).get(...a)||null,all:async(e,q,...a)=>db.prepare(q).all(...a),now:()=>2000000000,body:r=>r.json(),error:(msg,status=400)=>Object.assign(new Error(msg),{status}),accountList:async()=>[{accountId:'legacy',connected:true}]};
+ const x={one:async(e,q,...a)=>db.prepare(q).get(...a)||null,all:async(e,q,...a)=>db.prepare(q).all(...a),now:()=>2000000000,body:r=>r.json(),error:(msg,status=400)=>Object.assign(new Error(msg),{status}),accountList:async()=>[{accountId:'legacy',connected:true}],run:async(e,q,...a)=>({meta:{changes:Number(db.prepare(q).run(...a).changes)}}),unseal:async(e,v)=>JSON.parse(v),id:()=>crypto.randomUUID()};
  const call=(suffix='',body)=>{const u=new URL('https://postforge.test/api/studio/analytics'+suffix);return analyticsRoute(new Request(u,body===undefined?{}:{method:'POST',body:JSON.stringify(body)}),e,x,u)};
- return {db,call,network:()=>network};
+ return {db,call,e,network:()=>network};
 }
 test('analytics v9 upgrade preserves snapshots and tombstones, isolates disconnect by platform',()=>{
  const {db}=fixture();const insert=(id,platform,account,reason=null)=>db.prepare("INSERT INTO analytics_snapshots(id,platform,account_id,channel_id,scope,remote_id,created,state,data_json,reason) VALUES(?,?,?,'channel','lifetime','remote',123,?,?,?)").run(id,platform,account,reason?'failed':'ready',reason?null:'{}',reason);
@@ -48,4 +48,45 @@ test('analytics capabilities and unsupported platform are fail-closed without pr
  assert.equal((await call('/history')).rows.length,0);
  await assert.rejects(call('/detail?id=foreign'),e=>e.status===404);
  assert.equal(network(),0);db.close();
+});
+
+test('Facebook Reel refresh uses shared accounting, local evidence and verified Page ownership',async()=>{
+ const {db,call,e}=fixture(),now=2000000000;
+ Object.assign(e,{ENABLE_FACEBOOK_ANALYTICS:'1',META_APP_ID:'99',META_APP_SECRET:'fixture',META_LOGIN_CONFIG_ID:'fixture',META_GRAPH_VERSION:'v27.0'});
+ const payload={platform:'facebook',accountId:'123',scope:'video',remoteId:'456',confirm:true};
+ await assert.rejects(call('',payload),err=>err.status===503);
+ migrate(db,'0009_analytics_platforms');migrate(db,'0010_analytics_meta_reconnect');
+ const setting=(k,v)=>db.prepare('INSERT OR REPLACE INTO settings VALUES(?,?)').run(k,typeof v==='string'?v:JSON.stringify(v));
+ setting('studio:meta-account:facebook:123',{platform:'facebook',id:'123',pageId:'123',title:'Page',analysisTask:true});
+ db.prepare('INSERT INTO oauth VALUES(?,?)').run('meta:facebook:123',JSON.stringify({id:'123',pageId:'123',token:'fixture-token'}));
+ db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES('m','m.mp4',100,'approved',?,'browser')").run(now);
+ db.prepare("INSERT INTO posts(id,media_id,platform,title,caption,privacy,due,state,remote_id,updated) VALUES('p','m','facebook','Clip','','public',?,'published','456',?)").run(now,now);
+ setting('studio:meta-target:p','facebook:123');
+ await assert.rejects(call('',payload),err=>err.status===409);
+ setting('studio:remote:p',{remoteId:'456',accountId:'123',state:'published'});
+ let calls=0,wrongOwner=false,wrongScope=false;
+ e.PF_FETCH=async(url,opts)=>{
+  calls++;const u=new URL(url);assert.equal(u.hostname,'graph.facebook.com');assert.equal(opts.redirect,'error');assert.equal(opts.method,undefined);
+  if(u.pathname.endsWith('/debug_token'))return Response.json({data:{is_valid:true,app_id:'99',profile_id:'123',scopes:wrongScope?[]:['read_insights','pages_manage_engagement','pages_read_engagement']}});
+  if(u.pathname.endsWith('/me'))return Response.json({id:'123'});
+  if(u.pathname.endsWith('/456'))return Response.json({id:'456',from:{id:wrongOwner?'999':'123'},status:{publishing_phase:{publish_status:'published'}}});
+  if(u.pathname.endsWith('/456/video_insights'))return Response.json({data:[{name:'blue_reels_play_count',period:'lifetime',values:[{value:0}]}]});
+  throw Error('unexpected path');
+ };
+ assert.equal((await call('/videos?platform=facebook&accountId=123')).rows[0].remote_id,'456');
+ await assert.rejects(call('',{...payload,confirm:false}),err=>err.status===400);
+ assert.equal(calls,0);
+ const snap=await call('',payload);assert.equal(snap.platform,'facebook');assert.equal(snap.data.metrics[0].value,'0');assert.equal(snap.data.metrics[1].value,null);assert.equal(snap.data.status,'partial');assert.equal(calls,4);
+ assert.equal((await call('',payload)).cached,true);assert.equal(calls,4);
+ assert.equal((await call('/history?platform=facebook&accountId=123')).rows.length,1);
+ await assert.rejects(call('/detail?id='+snap.id),err=>err.status===404);
+ db.prepare("UPDATE oauth SET value=? WHERE key='meta:facebook:123'").run(JSON.stringify({id:'123',pageId:'123',token:'new-token'}));
+ await assert.rejects(call('/detail?platform=facebook&id='+snap.id),err=>err.status===404);
+ await assert.rejects(call('',payload),err=>err.status===429);
+ db.prepare('UPDATE analytics_snapshots SET created=?').run(now-61);
+ wrongOwner=true;await assert.rejects(call('',payload),err=>err.status===409);assert.equal(calls,7);
+ db.prepare('UPDATE analytics_snapshots SET created=?').run(now-61);
+ wrongOwner=false;wrongScope=true;await assert.rejects(call('',payload),err=>err.status===409);assert.equal(calls,8);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM analytics_snapshots WHERE state='ready'").get().n,0);
+ db.close();
 });

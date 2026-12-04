@@ -27,7 +27,7 @@ async function pageIdentity(e,x,token){
 export async function metaSnapshot(e,x){
  const [rows,keys]=await Promise.all([x.all(e,"SELECT key,value FROM settings WHERE key LIKE 'studio:meta-account:%' ORDER BY key LIMIT 60"),x.all(e,"SELECT key FROM oauth WHERE key LIKE 'meta:%'")]);
  const tokens=new Set(keys.map(k=>k.key));
- return {configured:configured(e),accounts:rows.flatMap(r=>{const v=read(r.value),target=r.key.slice('studio:meta-account:'.length);return v&&validTarget(target)?[{target,platform:v.platform,id:v.id,title:v.title,verifiedAt:v.verifiedAt,connected:tokens.has(tokenKey(target))}]:[]})};
+ return {configured:configured(e),accounts:rows.flatMap(r=>{const v=read(r.value),target=r.key.slice('studio:meta-account:'.length);return v&&validTarget(target)?[{target,platform:v.platform,id:v.id,title:v.title,verifiedAt:v.verifiedAt,analysisTask:v.analysisTask===true,connected:tokens.has(tokenKey(target))}]:[]})};
 }
 export async function metaRoute(req,e,x,u){
  const p=u.pathname,method=req.method;
@@ -52,8 +52,8 @@ export async function metaRoute(req,e,x,u){
   const long=new URL(graph(e,'oauth/access_token'));long.search=new URLSearchParams({grant_type:'fb_exchange_token',client_id:e.META_APP_ID,client_secret:e.META_APP_SECRET,fb_exchange_token:t.access_token});
   const l=await response(await (e.PF_FETCH||fetch)(long,{redirect:'error'}),x);
   if(typeof l.access_token!=='string')throw x.error('Meta long-lived token tidak tersedia.',502);
-  const list=await call(e,x,'me/accounts?fields=id,name,access_token,instagram_business_account{id,username}&limit=25',l.access_token);
-  const pages=(Array.isArray(list.data)?list.data:[]).filter(v=>numeric(v.id)&&typeof v.access_token==='string').slice(0,25).map(v=>({id:v.id,name:String(v.name||v.id).slice(0,150),token:v.access_token,igId:numeric(v.instagram_business_account?.id)?v.instagram_business_account.id:null,igName:String(v.instagram_business_account?.username||'').slice(0,150)}));
+  const list=await call(e,x,'me/accounts?fields=id,name,access_token,tasks,instagram_business_account{id,username}&limit=25',l.access_token);
+  const pages=(Array.isArray(list.data)?list.data:[]).filter(v=>numeric(v.id)&&typeof v.access_token==='string').slice(0,25).map(v=>({id:v.id,name:String(v.name||v.id).slice(0,150),token:v.access_token,analysisTask:Array.isArray(v.tasks)&&v.tasks.includes('ANALYZE'),igId:numeric(v.instagram_business_account?.id)?v.instagram_business_account.id:null,igName:String(v.instagram_business_account?.username||'').slice(0,150)}));
   await put(e,x,'studio:meta-candidates',await x.seal(e,{exp:x.now()+600,pages}));
   return {redirect:e.APP_ORIGIN+'/#settings'};
  }
@@ -68,7 +68,7 @@ export async function metaRoute(req,e,x,u){
   const identity=await pageIdentity(e,x,page.token);
   if(identity.pageId!==page.id)throw x.error('Page token mismatch.',409);
   const id=d.platform==='facebook'?identity.pageId:identity.igId;if(!numeric(id))throw x.error('Instagram profesional belum terhubung ke Page.',409);
-  const target=d.platform+':'+id,account={platform:d.platform,id,pageId:identity.pageId,title:d.platform==='facebook'?identity.pageName:identity.igName||id,verifiedAt:x.now()};
+  const target=d.platform+':'+id,account={platform:d.platform,id,pageId:identity.pageId,title:d.platform==='facebook'?identity.pageName:identity.igName||id,verifiedAt:x.now(),analysisTask:page.analysisTask===true};
   const prior=read(await get(e,x,infoKey(target)));if(prior&&prior.pageId!==identity.pageId)throw x.error('Page terikat berbeda.',409);
   const count=await x.one(e,"SELECT COUNT(*) AS n FROM settings WHERE key LIKE 'studio:meta-account:%'");if(!prior&&count.n>=60)throw x.error('Batas akun Meta tercapai.',409);
   await e.DB.batch([e.DB.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').bind(infoKey(target),JSON.stringify(account)),e.DB.prepare('INSERT INTO oauth(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').bind(tokenKey(target),await x.seal(e,{token:page.token,pageId:identity.pageId,id}))]);
@@ -112,15 +112,20 @@ export async function metaRoute(req,e,x,u){
  }
  throw x.error('Not found.',404);
 }
-async function access(e,x,p){
- const target=await get(e,x,targetKey(p.id));if(!validTarget(target)||!target.startsWith(p.platform+':'))throw x.error('Meta target invalid.',409);
+export async function metaTargetAccess(e,x,target){
+ if(!validTarget(target))throw x.error('Meta target invalid.',409);
  const account=read(await get(e,x,infoKey(target))),row=await x.one(e,'SELECT value FROM oauth WHERE key=?',tokenKey(target));
  if(!account||!row)throw x.error('Meta target disconnected.',409);
  const saved=await x.unseal(e,row.value);
- if(saved.id!==account.id||saved.pageId!==account.pageId||target!==p.platform+':'+account.id)throw x.error('Meta identity mismatch.',409);
- const identity=await pageIdentity(e,x,saved.token);
+ if(!saved||saved.id!==account.id||saved.pageId!==account.pageId||target!==account.platform+':'+account.id||!numeric(account.pageId)||typeof saved.token!=='string'||!saved.token)throw x.error('Meta identity mismatch.',409);
+ return {token:saved.token,account,credential:row.value};
+}
+async function access(e,x,p){
+ const target=await get(e,x,targetKey(p.id));if(!validTarget(target)||!target.startsWith(p.platform+':'))throw x.error('Meta target invalid.',409);
+ const {token,account}=await metaTargetAccess(e,x,target);
+ const identity=await pageIdentity(e,x,token);
  if(identity.pageId!==account.pageId||(p.platform==='instagram'&&identity.igId!==account.id))throw x.error('Meta identity mismatch.',409);
- return {token:saved.token,account};
+ return {token,account};
 }
 function uploadUrl(uri,x){let u;try{u=new URL(uri)}catch{throw x.error('Meta upload URL invalid.',502)}if(u.protocol!=='https:'||u.hostname!=='rupload.facebook.com'||u.port||u.username||u.password||u.search||u.hash||!/^\/(video-upload|ig-api-upload)\//.test(u.pathname))throw x.error('Meta upload URL invalid.',502);return u.href;}
 export async function metaJob(e,x,p){
