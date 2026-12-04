@@ -57,3 +57,25 @@ export function snapshotCsv(s){
  const header=['platform','account_id','provider_identity','scope','snapshot_id','source','timezone','period_start','period_end','fetched_at_unix','report_status','row_kind','day','remote_id','post_id','metric','unit','value','value_status','covered_days','period_days','title'];
  return [header,...rows].map(r=>r.map(csvCell).join(',')).join('\r\n')+'\r\n';
 }
+
+const socialDefs={
+ facebook:{source:'facebook_video_insights',metric:'fb_reels_total_plays',definitions:{blue_reels_play_count:'Pemutaran awal Reel (definisi Facebook)',fb_reels_total_plays:'Total pemutaran Reel termasuk replay (definisi Facebook)'}},
+ tiktok:{source:'tiktok_display_api',metric:'view_count',definitions:{view_count:'Jumlah views menurut TikTok',like_count:'Jumlah likes',comment_count:'Jumlah komentar',share_count:'Jumlah shares'}}
+};
+export function socialMetricInfo(platform){const d=socialDefs[platform];return d?Object.entries(d.definitions).map(([id,definition])=>({id,unit:'count',definition})):[]}
+export function rankSocialClips(s,latest,known){
+ const def=socialDefs[s?.platform];if(!def||!s.accountId||s.channelId!==s.accountId||s.scope!=='video'||!Array.isArray(latest)||latest.length>50||!Array.isArray(known)||known.length>50)return null;
+ const eligible=new Map(known.map(v=>[v.post_id,v])),seen=new Set(),rows=[];
+ let sampleSize=0,unavailable=0,unverified=0;
+ for(const candidate of latest){
+  if(!candidate||candidate.platform!==s.platform||candidate.accountId!==s.accountId||candidate.channelId!==s.channelId||candidate.scope!=='video'||candidate.startDate!==''||candidate.endDate!==''||candidate.state!=='ready'||typeof candidate.remoteId!=='string'||!/^\d{1,32}$/.test(candidate.remoteId)||!Number.isSafeInteger(candidate.fetchedAt)||seen.has(candidate.remoteId))continue;
+  seen.add(candidate.remoteId);const d=candidate.data,k=eligible.get(d?.postId);
+  if(!k||(s.platform==='facebook'?k.remote_id!==candidate.remoteId:!k.receiptFingerprint||d.receiptFingerprint!==k.receiptFingerprint)){unverified++;continue}
+  if(d.source!==def.source||d.aggregation!=='lifetime'||!['complete','partial','unavailable'].includes(d.status)||!Array.isArray(d.metrics)||d.metrics.length>Object.keys(def.definitions).length||new Set(d.metrics.map(m=>m?.id)).size!==d.metrics.length||d.metrics.some(m=>!m||!Object.hasOwn(def.definitions,m.id)||m.unit!=='count'||m.value!==null&&integer(m.value)===null)){unverified++;continue}
+  sampleSize++;const value=integer(d.metrics.find(m=>m.id===def.metric)?.value);
+  if(value===null){unavailable++;continue}
+  rows.push({id:candidate.remoteId,postId:d.postId,title:typeof k.title==='string'?k.title.slice(0,150):null,value,fetchedAt:candidate.fetchedAt});
+ }
+ rows.sort((a,b)=>{const x=BigInt(a.value),y=BigInt(b.value);return x>y?-1:x<y?1:a.id.localeCompare(b.id)});
+ return {source:def.source,metric:def.metric,unit:'count',aggregation:'lifetime',sampleSize,rankedSize:rows.length,unavailable,unverified,knownLimit:50,observations:'latest_retained_per_video',rows:rows.slice(0,5)};
+}

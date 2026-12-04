@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {analyticsRoute,analyticsSummary} from '../src/analytics.js';
-import {dailySeries,comparePeriods,rankKnownClips,csvCell,snapshotCsv} from '../src/analytics-insights.js';
+import {dailySeries,comparePeriods,rankKnownClips,csvCell,snapshotCsv,rankSocialClips} from '../src/analytics-insights.js';
 const migrate=(db,n)=>db.exec(readFileSync(new URL('../migrations/'+n+'.sql',import.meta.url),'utf8'));
 function fixture(){
  const db=new DatabaseSync(':memory:');migrate(db,'0001_init');migrate(db,'0008_analytics_snapshots');
@@ -118,8 +118,11 @@ test('TikTok analytics verifies exact public int64 ID against completed receipt 
  assert.equal(calls,0);token.analyticsScope=true;save();
  const rows=(await call('/videos?platform=tiktok&accountId=TT_A')).rows;assert.equal(rows[0].post_id,'p');assert.equal(rows[0].receipt,undefined);
  await assert.rejects(call('',{...payload,remoteId:'receipt-1'}),err=>err.status===400);assert.equal(calls,0);
- const snap=await call('',payload);assert.equal(snap.remoteId,id);assert.equal(snap.data.metrics[0].value,'0');assert.equal(snap.data.metrics[2].value,null);assert.equal(snap.data.status,'partial');assert.equal(calls,3);
+ const snap=await call('',payload);assert.equal(snap.remoteId,id);assert.equal(snap.data.metrics[0].value,'0');assert.equal(snap.data.metrics[2].value,null);assert.equal(snap.data.status,'partial');assert.equal(calls,3);assert.equal(snap.data.receiptFingerprint,undefined);assert.equal(snap.insights.socialRank.rows[0].value,'0');
  assert.equal((await call('',payload)).cached,true);assert.equal(calls,3);
+ db.prepare("UPDATE posts SET remote_id='receipt-2' WHERE id='p'").run();setting('studio:remote:p',{publishId:'receipt-2',accountId:'TT_A',status:'PUBLISH_COMPLETE',state:'published'});
+ assert.equal((await call('/detail?platform=tiktok&id='+snap.id)).insights.socialRank.rankedSize,0);await assert.rejects(call('',payload),err=>err.status===429);assert.equal(calls,3);
+ db.prepare("UPDATE posts SET remote_id='receipt-1' WHERE id='p'").run();setting('studio:remote:p',{publishId:'receipt-1',accountId:'TT_A',status:'PUBLISH_COMPLETE',state:'published'});
  assert.equal((await call('/history?platform=tiktok&accountId=TT_A')).rows.length,1);
  assert.equal((await call('/detail?platform=tiktok&id='+snap.id+'&accountId=TT_A')).id,snap.id);
  await assert.rejects(call('/detail?platform=tiktok&id='+snap.id+'&accountId=OTHER'),err=>err.status===404);
@@ -172,4 +175,16 @@ test('local detail comparison/export and dashboard summary are account scoped, e
  db.prepare("UPDATE analytics_snapshots SET created=?").run(now-100);
  db.prepare("DELETE FROM oauth WHERE key='youtube'").run();assert.equal(await analyticsSummary(e,x),null);await assert.rejects(call('/export?accountId=legacy&id=current'),err=>err.status===404);
  assert.equal(network(),0);db.close();
+});
+
+test('social rank uses source-specific lifetime observations, exact integers, current target and missing values',()=>{
+ const base={platform:'facebook',accountId:'123',channelId:'123',scope:'video',startDate:'',endDate:'',fetchedAt:2000000000,state:'ready'};
+ const item=(id,post,value,extra={})=>({...base,remoteId:id,data:{postId:post,source:'facebook_video_insights',aggregation:'lifetime',status:'partial',metrics:[{id:'fb_reels_total_plays',unit:'count',value}]},...extra});
+ const known=['1','2','3','4','5'].map(id=>({remote_id:id,post_id:'p'+id}));
+ const rows=[item('1','p1','9007199254740992'),item('2','p2','9007199254740993'),item('3','p3','0'),item('4','p4',null),item('5','bad','9999999999999999'),item('6','p1','999',{accountId:'other'}),item('7','p1','999',{platform:'tiktok'})];
+ const rank=rankSocialClips(base,rows,known);assert.deepEqual(rank.rows.map(r=>r.id),['2','1','3']);assert.equal(rank.sampleSize,4);assert.equal(rank.unavailable,1);assert.equal(rank.unverified,1);
+ const tt={...base,platform:'tiktok'};const video={...tt,remoteId:'777',data:{source:'tiktok_display_api',postId:'p1',aggregation:'lifetime',status:'complete',receiptFingerprint:'a',metrics:[{id:'view_count',unit:'count',value:'8'}]}};
+ assert.equal(rankSocialClips(tt,[video],[{post_id:'p1',receiptFingerprint:'a'}]).rankedSize,1);
+ assert.equal(rankSocialClips(tt,[video],[{post_id:'p1',receiptFingerprint:'b'}]).rankedSize,0);
+ assert.equal(rankSocialClips(tt,[{...video,data:{...video.data,receiptFingerprint:undefined}}],[{post_id:'p1',receiptFingerprint:'a'}]).rankedSize,0);
 });

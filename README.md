@@ -1,6 +1,6 @@
-# PostForge Cloud / 0.7.51
+# PostForge Cloud / 0.7.52
 
-Current checkpoint: 07D.1 local snapshot trends, exact period comparisons, known-video lifetime ranking, dashboard glimpse and YouTube CSV. Facebook/TikTok default disabled, Instagram unavailable. No production migration or R2 changes.
+Current checkpoint: 07D.2 local Facebook/TikTok lifetime ranking and verified snapshot mapping. Social adapters remain default disabled; Instagram unavailable; provider live acceptance and production migration pending; R2 deferred.
 
 **Studio extension:** see [STUDIO-API.md](docs/STUDIO-API.md) for current capabilities, read-only API keys, worker heartbeat, YouTube statistics and known limitations. Automatic cleanup defaults OFF unless enabled by the owner. v0.3.0 adds bulk operations, draft-generating rules, drag-and-drop planner, optional AI Studio and YouTube Analytics, metadata backup/limited restore, dark theme, and an optional folder watcher. Legacy setup instructions below remain relevant.
 

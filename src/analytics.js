@@ -1,6 +1,6 @@
 // Explicit owner refresh only. Source-specific metrics; no revenue or inferred publication.
 import {wallStamp} from './timezone.js';
-import {dailySeries,precedingWindow,comparePeriods,rankKnownClips,snapshotCsv} from './analytics-insights.js';
+import {dailySeries,precedingWindow,comparePeriods,rankKnownClips,snapshotCsv,rankSocialClips,socialMetricInfo} from './analytics-insights.js';
 import {metaSnapshot,metaConfigured,metaTargetAccess} from './meta.js';
 import {tiktokSnapshot,tiktokAnalyticsAccess} from './tiktok.js';
 const retention=30*86400,cacheTTL=900,capacity=2000,dayCap=60;
@@ -71,9 +71,18 @@ async function targets(e,x,a,platform='youtube'){
   return rows.filter(r=>numeric(r.remote_id));
  }
  return (await x.all(e,"SELECT remote_id,MIN(id) AS post_id,MAX(updated) AS updated FROM posts WHERE platform='youtube' AND remote_id IS NOT NULL AND "+accountExpr+"=? GROUP BY remote_id ORDER BY updated DESC,remote_id LIMIT 50",a)).filter(r=>valid(r.remote_id))}
-function publicSnapshot(r){return {id:r.id,platform:r.platform,accountId:r.account_id,channelId:r.channel_id,scope:r.scope,remoteId:r.remote_id,startDate:r.start_date,endDate:r.end_date,created:r.created,fetchedAt:r.fetched_at,state:r.state,reason:r.reason,data:r.data_json?parse(r.data_json):null}}
+async function receiptFingerprint(receipt){const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(receipt));return Array.from(new Uint8Array(bytes),v=>v.toString(16).padStart(2,'0')).join('')}
+function publicSnapshot(r,internal=false){const data=r.data_json?parse(r.data_json):null;if(data&&!internal)delete data.receiptFingerprint;return {id:r.id,platform:r.platform,accountId:r.account_id,channelId:r.channel_id,scope:r.scope,remoteId:r.remote_id,startDate:r.start_date,endDate:r.end_date,created:r.created,fetchedAt:r.fetched_at,state:r.state,reason:r.reason,data}}
 async function snapshotView(e,x,row){
- const s=publicSnapshot(row);if(s.state!=='ready'||s.platform!=='youtube')return s;
+ const s=publicSnapshot(row);if(s.state!=='ready')return s;
+ if(['facebook','tiktok'].includes(s.platform)){
+  const known=await targets(e,x,s.accountId,s.platform);
+  const mapped=await Promise.all(known.map(async k=>s.platform==='tiktok'?{post_id:k.post_id,title:k.title,receiptFingerprint:await receiptFingerprint(k.receipt)}:k));
+  // Scope to currently known post IDs before selecting at most 50 distinct latest video snapshots.
+  const candidates=known.length?await x.all(e,"WITH latest AS (SELECT *,ROW_NUMBER() OVER(PARTITION BY remote_id ORDER BY fetched_at DESC,created DESC,id DESC) AS rn FROM analytics_snapshots WHERE platform=? AND account_id=? AND channel_id=? AND scope='video' AND start_date='' AND end_date='' AND state='ready' AND fetched_at IS NOT NULL AND created>? AND json_extract(CASE WHEN json_valid(data_json) THEN data_json ELSE '{}' END,'$.postId') IN (SELECT value FROM json_each(?)) AND EXISTS(SELECT 1 FROM oauth WHERE key=?)) SELECT * FROM latest WHERE rn=1 ORDER BY fetched_at DESC,id DESC LIMIT 50",s.platform,s.accountId,s.channelId,x.now()-retention,JSON.stringify(known.map(k=>k.post_id)),oauthKey(s.accountId,s.platform)):[];
+  s.insights={metricDefinitions:socialMetricInfo(s.platform),socialRank:rankSocialClips(s,candidates.map(r=>publicSnapshot(r,true)),mapped)};return s;
+ }
+ if(s.platform!=='youtube')return s;
  const series=dailySeries(s),window=precedingWindow(s);
  if(series&&window){
   const previous=await x.one(e,"SELECT * FROM analytics_snapshots WHERE platform=? AND account_id=? AND channel_id=? AND scope=? AND remote_id=? AND start_date=? AND end_date=? AND state='ready' AND created>? AND EXISTS(SELECT 1 FROM oauth WHERE key=?) ORDER BY fetched_at DESC,id DESC LIMIT 1",s.platform,s.accountId,s.channelId,s.scope,s.remoteId,window.startDate,window.endDate,x.now()-retention,oauthKey(s.accountId,s.platform));
@@ -180,7 +189,7 @@ export async function analyticsRoute(req,e,x,u){
  if(tt&&tt.credential!==oauth.value)throw x.error('Koneksi TikTok berubah.',409);
  if(fb&&(fb.credential!==oauth.value||fb.account.analysisTask!==true||fb.account.pageId!==s.accountId))throw x.error('Page/ANALYZE belum terverifikasi.',409);
  const prior=await x.one(e,"SELECT * FROM analytics_snapshots WHERE platform=? AND account_id=? AND scope=? AND remote_id=? AND start_date=? AND end_date=? AND state='ready' AND created>? AND fetched_at>? AND EXISTS(SELECT 1 FROM oauth WHERE key=? AND value=?) ORDER BY fetched_at DESC,id DESC LIMIT 1",s.platform,s.accountId,s.scope,s.remoteId,s.start,s.end,t-retention,t-cacheTTL,key,oauth.value);
- if(prior){if(tt&&parse(prior.data_json)?.postId!==s.postId)throw x.error('Snapshot video terikat ke post berbeda.',409);return {...await snapshotView(e,x,prior),cached:true};}
+ if(prior){const old=parse(prior.data_json);if(tt&&old?.postId!==s.postId)throw x.error('Snapshot video terikat ke post berbeda.',409);if(!tt||old?.receiptFingerprint===await receiptFingerprint(ttLocal.receipt))return {...await snapshotView(e,x,prior),cached:true};}
  await cleanupAnalytics(e,x);
  const id=x.id(),claim=await x.run(e,"INSERT INTO analytics_snapshots(id,platform,account_id,scope,remote_id,start_date,end_date,created,state) SELECT ?,?,?,?,?,?,?,?,'reserved' WHERE EXISTS(SELECT 1 FROM oauth WHERE key=? AND value=?) AND (SELECT COUNT(*) FROM analytics_snapshots)<2000 AND (SELECT COUNT(*) FROM analytics_snapshots WHERE created>?)<60 AND NOT EXISTS(SELECT 1 FROM analytics_snapshots WHERE platform=? AND account_id=? AND created>?)",id,s.platform,s.accountId,s.scope,s.remoteId,s.start,s.end,t,key,oauth.value,t-86400,s.platform,s.accountId,t-60);
  if(!claim.meta?.changes)throw x.error('Refresh dibatasi (60 detik per akun, 60/24 jam workspace) atau kapasitas penuh.',429);
@@ -192,7 +201,7 @@ export async function analyticsRoute(req,e,x,u){
   if((await x.one(e,'SELECT value FROM oauth WHERE key=?',key))?.value!==oauth.value)throw x.error('Koneksi berubah; ulangi refresh.',409);
   const get=url=>api(e,x,token,url,controller),base='https://www.googleapis.com/youtube/v3/';
   let data;
-  if(tt){data=await tiktokReport(e,x,s,tt,ttLocal.receipt,controller);if(!(await targets(e,x,s.accountId,s.platform)).some(v=>v.post_id===s.postId&&v.receipt===ttLocal.receipt))throw x.error('Receipt berubah.',409);
+  if(tt){data=await tiktokReport(e,x,s,tt,ttLocal.receipt,controller);data.receiptFingerprint=await receiptFingerprint(ttLocal.receipt);if(!(await targets(e,x,s.accountId,s.platform)).some(v=>v.post_id===s.postId&&v.receipt===ttLocal.receipt))throw x.error('Receipt berubah.',409);
   }else if(fb){data=await facebookReport(e,x,s,fb,controller);data.postId=local.find(v=>v.remote_id===s.remoteId).post_id;if(!(await targets(e,x,s.accountId,s.platform)).some(v=>v.remote_id===s.remoteId&&v.post_id===data.postId))throw x.error('Target Reel berubah.',409);
   }else if(s.scope==='lifetime'){
    const c=await get(base+'channels?part=snippet,statistics&mine=true'),channel=c.items?.length===1?c.items[0]:null;if(channel?.id!==account.id)throw x.error('Channel tidak cocok.',409);
