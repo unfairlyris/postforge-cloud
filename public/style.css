@@ -75,3 +75,6 @@
 .planner-capacity{display:block;border-radius:5px;padding:3px 5px;font-size:10px;line-height:1.4;overflow-wrap:anywhere;background:var(--cream);color:var(--ink)}.planner-capacity.capacity-free{background:#e4f1e9;color:#245743}.planner-capacity.capacity-near{background:#fff0d2;color:#764c13}.planner-capacity.capacity-full{background:#f9dfda;color:#8a322d}.planner-capacity-strip{display:flex;gap:6px;overflow-x:auto;padding:6px 0}.planner-capacity-strip>div{flex:1;min-width:105px}.planner-capacity-legend{font-size:12px;padding:0 18px 8px;margin:0;color:var(--muted)}
 
 .wf-graph-item.wf-group-selected rect{stroke:var(--teal);stroke-width:3;stroke-dasharray:5 3}.wf-graph-tools [aria-pressed=true]{border-color:var(--teal);background:var(--mint);color:var(--navy)}
+
+/* 07D: same report, bounded inline trend, gaps are not interpolated. */
+.analytics-insight{border-top:1px solid var(--line);margin:12px 0;padding:12px 0}.analytics-insight h4{margin:8px 0}.analytics-insight label{max-width:360px}.analytics-trend{display:block;width:100%;max-width:720px;height:auto;overflow:visible}.analytics-trend text{font-size:10px;fill:var(--muted)}.trend-grid{fill:none;stroke:var(--line);stroke-width:1}.trend-line{fill:none;stroke:var(--teal);stroke-width:2}.trend-points{fill:var(--teal)}.analytics-glimpse .panelhead{flex-wrap:wrap;gap:8px}

@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
-import {analyticsRoute} from '../src/analytics.js';
+import {analyticsRoute,analyticsSummary} from '../src/analytics.js';
+import {dailySeries,comparePeriods,rankKnownClips,csvCell,snapshotCsv} from '../src/analytics-insights.js';
 const migrate=(db,n)=>db.exec(readFileSync(new URL('../migrations/'+n+'.sql',import.meta.url),'utf8'));
 function fixture(){
  const db=new DatabaseSync(':memory:');migrate(db,'0001_init');migrate(db,'0008_analytics_snapshots');
@@ -129,4 +130,46 @@ test('TikTok analytics verifies exact public int64 ID against completed receipt 
  age();wrongOwner=false;wrongId=true;await assert.rejects(call('',payload),err=>err.status===409);assert.equal(calls,6);
  age();wrongId=false;wrongVideo=true;await assert.rejects(call('',payload),err=>err.status===409);assert.equal(calls,9);
  assert.equal(db.prepare("SELECT COUNT(*) n FROM analytics_snapshots WHERE state='ready'").get().n,0);db.close();
+});
+
+const dailyFixture=(start,values,overrides={})=>{
+ const startMs=Date.parse(start+'T00:00:00Z'),stamp=i=>new Date(startMs+i*86400000).toISOString().slice(0,10),days=values.length;
+ return {id:'daily',platform:'youtube',accountId:'legacy',channelId:'UC_A',scope:'channel',remoteId:'',startDate:stamp(0),endDate:stamp(days-1),fetchedAt:2000000000,state:'ready',data:{source:'youtube_analytics',timezone:'America/Los_Angeles',status:values.includes(null)?'partial':'complete',columns:['day','views','estimatedMinutesWatched','averageViewDuration','averageViewPercentage','subscribersGained'],rows:values.map((n,i)=>[stamp(i),n,n,15,50,0])},...overrides};
+};
+test('insights compare only complete equivalent metrics; zero and null distinct; no sum of averages',()=>{
+ const s=dailyFixture('2026-11-08',[0,null,12,3,0,1,2]),p=dailyFixture('2026-11-01',[0,0,0,0,0,0,0]);
+ const series=dailySeries(s);assert.equal(series.metrics[0].coverage,6);assert.equal(series.metrics[0].observedTotal,18);assert.equal(series.metrics[2].observedTotal,null);
+ let c=comparePeriods(s,p);assert.equal(c.metrics[0].delta,null);assert.equal(c.metrics[2].reason,'non_additive');assert.equal(c.metrics[4].delta,0);assert.equal(c.metrics[4].percent,null);
+ const full=dailyFixture('2026-11-08',[0,1,12,3,0,1,2]);
+ c=comparePeriods(full,p);assert.equal(c.metrics[0].delta,19);assert.equal(c.metrics[0].percent,null);assert.equal(c.metrics[0].reason,'baseline_zero');
+ const earlier=dailyFixture('2026-11-01',[1,1,1,1,1,1,1]);assert.equal(comparePeriods(full,earlier).metrics[0].prior,7);
+ for(const other of [{...p,accountId:'other'},{...p,channelId:'UC_B'},{...p,scope:'video',remoteId:'v'},{...p,startDate:'2026-11-02'},{...p,data:{...p.data,timezone:'UTC'}}])assert.equal(comparePeriods(full,other).status,'unavailable');
+ assert.equal(dailySeries({...s,data:{...s.data,rows:s.data.rows.slice(1)}}),null);
+});
+test('rank verified known videos with exact integer ordering; CSV injection and null protected',()=>{
+ const snapshot={id:'life',platform:'youtube',accountId:'legacy',channelId:'UC_A',scope:'lifetime',remoteId:'',startDate:'',endDate:'',fetchedAt:2000000000,state:'ready',data:{source:'youtube_data_api',status:'partial',channel:{title:'  =HYPERLINK("x")',views:'0',subscribers:null},videos:[{id:'a',postId:'p1',title:'=2+2',status:'available',views:'9007199254740992',likes:'0',comments:null},{id:'b',postId:'p2',title:'B',status:'available',views:'9007199254740993'},{id:'c',postId:'p3',title:'C',status:'available',views:'9999999999999999'},{id:'d',postId:'p4',status:'unavailable',views:'42'}]}};
+ const rank=rankKnownClips(snapshot,[{remote_id:'a',post_id:'p1'},{remote_id:'b',post_id:'p2'},{remote_id:'c',post_id:'OTHER'},{remote_id:'d',post_id:'p4'}]);
+ assert.deepEqual(rank.rows.map(r=>r.id),['b','a']);assert.equal(rank.rankedSize,2);assert.equal(rank.sampleSize,4);
+ for(const v of ['=2+2',' +2','-2','@SUM(1)','\ttext','\rtext',' \t=1'])assert.ok(csvCell(v).startsWith('"\''));
+ assert.equal(csvCell('x,"y"'),'"x,""y"""');assert.equal(csvCell(null),'""');assert.equal(csvCell(0),'"0"');
+ const csv=snapshotCsv(snapshot);assert.match(csv,/"value_status"/);assert.match(csv,/"0","available"/);assert.match(csv,/"","missing"/);assert.ok(csv.includes('"\'=2+2"'));assert.ok(csv.includes('"\'  =HYPERLINK(""x"")"'));
+ assert.equal(snapshotCsv({...snapshot,platform:'facebook'}),null);
+});
+test('local detail comparison/export and dashboard summary are account scoped, expire and never fetch provider',async()=>{
+ const {db,call,e,network}=fixture(),now=2000000000;
+ const x={one:async(e,q,...a)=>db.prepare(q).get(...a)||null,now:()=>now};
+ assert.equal(await analyticsSummary(e,x),null);
+ db.prepare("INSERT INTO oauth VALUES('youtube','sealed')").run();
+ const insert=(s,id,created=now-100)=>db.prepare("INSERT INTO analytics_snapshots(id,platform,account_id,channel_id,scope,remote_id,start_date,end_date,created,fetched_at,state,data_json) VALUES(?,?,?,?,?,?,?,?,?,?,'ready',?)").run(id,s.platform,s.accountId,s.channelId,s.scope,s.remoteId,s.startDate,s.endDate,created,created,JSON.stringify(s.data));
+ const s=dailyFixture('2026-11-08',[0,1,2,3,4,5,6]),p=dailyFixture('2026-11-01',[0,0,0,0,0,0,0]);
+ insert(s,'current',now-100);insert(p,'prior',now-200);insert({...p,channelId:'other'},'wrong',now-150);
+ const detail=await call('/detail?accountId=legacy&id=current');assert.equal(detail.insights.comparison.metrics[0].delta,21);assert.equal(detail.insights.series.metrics[0].coverage,7);
+ const v=await call('/export?accountId=legacy&id=current');assert.equal(v.filename,'postforge-analytics-current.csv');assert.match(v.csv,/"2026-11-08"/);assert.equal(v.csv.trimEnd().split('\r\n').length,36);
+ await assert.rejects(call('/export?accountId=other&id=current'),err=>err.status===404);
+ assert.equal((await analyticsSummary(e,x)).id,'current');
+ db.prepare("UPDATE analytics_snapshots SET created=?").run(now-31*86400);
+ assert.equal(await analyticsSummary(e,x),null);await assert.rejects(call('/export?accountId=legacy&id=current'),err=>err.status===404);
+ db.prepare("UPDATE analytics_snapshots SET created=?").run(now-100);
+ db.prepare("DELETE FROM oauth WHERE key='youtube'").run();assert.equal(await analyticsSummary(e,x),null);await assert.rejects(call('/export?accountId=legacy&id=current'),err=>err.status===404);
+ assert.equal(network(),0);db.close();
 });

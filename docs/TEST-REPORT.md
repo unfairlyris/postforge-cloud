@@ -61,3 +61,6 @@ At commit ac0d69b4c9321a4e0512124c76c86e2bb75d34d0: 35/35 Node tests, 9/9 Python
 
 
 0.7.49 4/4 CI green at 6be5bca212f377415889b50a26973dbe50e6ad5a (63 Node, 17 Linux Python). 0.7.50 adds explicit account detail isolation and unsupported Instagram Chromium path; exact SHA CI required.
+
+
+0.7.50 all 4 CI green at f3eb436c7ab34a7d317ed235e9b459c0ff353a7b (63 Node, 17 Linux Python). 0.7.51 adds local-derived insights/export and Chromium coverage; exact SHA CI required.

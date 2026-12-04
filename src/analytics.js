@@ -1,5 +1,6 @@
 // Explicit owner refresh only. Source-specific metrics; no revenue or inferred publication.
 import {wallStamp} from './timezone.js';
+import {dailySeries,precedingWindow,comparePeriods,rankKnownClips,snapshotCsv} from './analytics-insights.js';
 import {metaSnapshot,metaConfigured,metaTargetAccess} from './meta.js';
 import {tiktokSnapshot,tiktokAnalyticsAccess} from './tiktok.js';
 const retention=30*86400,cacheTTL=900,capacity=2000,dayCap=60;
@@ -71,6 +72,23 @@ async function targets(e,x,a,platform='youtube'){
  }
  return (await x.all(e,"SELECT remote_id,MIN(id) AS post_id,MAX(updated) AS updated FROM posts WHERE platform='youtube' AND remote_id IS NOT NULL AND "+accountExpr+"=? GROUP BY remote_id ORDER BY updated DESC,remote_id LIMIT 50",a)).filter(r=>valid(r.remote_id))}
 function publicSnapshot(r){return {id:r.id,platform:r.platform,accountId:r.account_id,channelId:r.channel_id,scope:r.scope,remoteId:r.remote_id,startDate:r.start_date,endDate:r.end_date,created:r.created,fetchedAt:r.fetched_at,state:r.state,reason:r.reason,data:r.data_json?parse(r.data_json):null}}
+async function snapshotView(e,x,row){
+ const s=publicSnapshot(row);if(s.state!=='ready'||s.platform!=='youtube')return s;
+ const series=dailySeries(s),window=precedingWindow(s);
+ if(series&&window){
+  const previous=await x.one(e,"SELECT * FROM analytics_snapshots WHERE platform=? AND account_id=? AND channel_id=? AND scope=? AND remote_id=? AND start_date=? AND end_date=? AND state='ready' AND created>? AND EXISTS(SELECT 1 FROM oauth WHERE key=?) ORDER BY fetched_at DESC,id DESC LIMIT 1",s.platform,s.accountId,s.channelId,s.scope,s.remoteId,window.startDate,window.endDate,x.now()-retention,oauthKey(s.accountId,s.platform));
+  s.insights={series,comparison:comparePeriods(s,previous?publicSnapshot(previous):null)};
+ }else if(s.scope==='lifetime')s.insights={topClips:rankKnownClips(s,await targets(e,x,s.accountId,s.platform))};
+ return s;
+}
+// Bounded local-only command-center glimpse, never sum metrics across accounts/platforms.
+export async function analyticsSummary(e,x){
+ if(!await ready(e,x))return null;
+ const facebook=fbConfigured(e)&&await fbReady(e,x),tiktok=ttConfigured(e)&&await ttReady(e,x);
+ const row=await x.one(e,"SELECT id,platform,account_id,scope,remote_id,start_date,end_date,fetched_at,json_extract(CASE WHEN json_valid(data_json) THEN data_json ELSE '{}' END,'$.source') AS source,json_extract(CASE WHEN json_valid(data_json) THEN data_json ELSE '{}' END,'$.status') AS report_status FROM analytics_snapshots WHERE state='ready' AND fetched_at IS NOT NULL AND created>? AND (platform='youtube' OR (?=1 AND platform='facebook') OR (?=1 AND platform='tiktok')) AND EXISTS(SELECT 1 FROM oauth WHERE key=CASE WHEN platform='facebook' THEN 'meta:facebook:'||account_id WHEN platform='tiktok' THEN 'tiktok:'||account_id WHEN account_id='legacy' THEN 'youtube' ELSE 'youtube:'||account_id END) ORDER BY fetched_at DESC,id DESC LIMIT 1",x.now()-retention,facebook?1:0,tiktok?1:0);
+ if(!row||!['youtube_analytics','youtube_data_api','facebook_video_insights','tiktok_display_api'].includes(row.source))return null;
+ return {id:row.id,platform:row.platform,accountId:row.account_id,scope:row.scope,remoteId:row.remote_id,startDate:row.start_date,endDate:row.end_date,fetchedAt:row.fetched_at,source:row.source,status:row.report_status};
+}
 async function api(e,x,token,url,controller,body){
  const r=await(e.PF_FETCH||fetch)(url,{headers:{Authorization:'Bearer '+token,...(body?{'Content-Type':'application/json'}:{})},...(body?{method:'POST',body:JSON.stringify(body)}:{}),redirect:'error',signal:controller.signal});
  if(!r.ok){try{await r.body?.cancel()}catch{}throw x.error('Provider API ('+r.status+'). Periksa scope, quota dan akun.',502)}
@@ -134,10 +152,13 @@ export async function analyticsRoute(req,e,x,u){
   const rows=await x.all(e,"SELECT id,platform,account_id,channel_id,scope,remote_id,start_date,end_date,created,fetched_at,state,reason,NULL AS data_json FROM analytics_snapshots WHERE platform=? AND account_id=? AND created>? AND COALESCE(reason,'')!='disconnected' ORDER BY created DESC,id DESC LIMIT 21 OFFSET ?",platform,a,t-retention,offset);
   return {rows:rows.slice(0,20).map(publicSnapshot),offset,hasMore:rows.length>20,connected:true};
  }
- if(method==='GET'&&p==='/api/studio/analytics/detail'){
+ if(method==='GET'&&['/api/studio/analytics/detail','/api/studio/analytics/export'].includes(p)){
+  if(p.endsWith('/export')&&platform!=='youtube')throw x.error('Ekspor platform ini belum diizinkan.',403);
   const id=u.searchParams.get('id'),account=u.searchParams.get('accountId');if(!valid(id)||account!==null&&!validAccount(account,platform))throw x.error('ID/akun invalid.');
   const row=await x.one(e,"SELECT * FROM analytics_snapshots WHERE id=? AND platform=? AND (? IS NULL OR account_id=?) AND created>? AND COALESCE(reason,'')!='disconnected' AND EXISTS(SELECT 1 FROM oauth WHERE key=CASE WHEN analytics_snapshots.platform='facebook' THEN 'meta:facebook:'||analytics_snapshots.account_id WHEN analytics_snapshots.platform='tiktok' THEN 'tiktok:'||analytics_snapshots.account_id WHEN analytics_snapshots.account_id='legacy' THEN 'youtube' ELSE 'youtube:'||analytics_snapshots.account_id END)",id,platform,account,account,t-retention);
-  if(!row)throw x.error('Snapshot tidak tersedia.',404);return publicSnapshot(row);
+  if(!row)throw x.error('Snapshot tidak tersedia.',404);
+  if(p.endsWith('/export')){const csv=snapshotCsv(publicSnapshot(row));if(csv===null)throw x.error('Snapshot tidak dapat diekspor.',409);return {csv,filename:'postforge-analytics-'+row.id+'.csv'};}
+  return snapshotView(e,x,row);
  }
  if(method==='GET'&&p==='/api/studio/analytics/videos'){
   const a=u.searchParams.get('accountId')||'legacy';if(!validAccount(a,platform))throw x.error('Akun invalid.');
@@ -159,7 +180,7 @@ export async function analyticsRoute(req,e,x,u){
  if(tt&&tt.credential!==oauth.value)throw x.error('Koneksi TikTok berubah.',409);
  if(fb&&(fb.credential!==oauth.value||fb.account.analysisTask!==true||fb.account.pageId!==s.accountId))throw x.error('Page/ANALYZE belum terverifikasi.',409);
  const prior=await x.one(e,"SELECT * FROM analytics_snapshots WHERE platform=? AND account_id=? AND scope=? AND remote_id=? AND start_date=? AND end_date=? AND state='ready' AND created>? AND fetched_at>? AND EXISTS(SELECT 1 FROM oauth WHERE key=? AND value=?) ORDER BY fetched_at DESC,id DESC LIMIT 1",s.platform,s.accountId,s.scope,s.remoteId,s.start,s.end,t-retention,t-cacheTTL,key,oauth.value);
- if(prior){if(tt&&parse(prior.data_json)?.postId!==s.postId)throw x.error('Snapshot video terikat ke post berbeda.',409);return {...publicSnapshot(prior),cached:true};}
+ if(prior){if(tt&&parse(prior.data_json)?.postId!==s.postId)throw x.error('Snapshot video terikat ke post berbeda.',409);return {...await snapshotView(e,x,prior),cached:true};}
  await cleanupAnalytics(e,x);
  const id=x.id(),claim=await x.run(e,"INSERT INTO analytics_snapshots(id,platform,account_id,scope,remote_id,start_date,end_date,created,state) SELECT ?,?,?,?,?,?,?,?,'reserved' WHERE EXISTS(SELECT 1 FROM oauth WHERE key=? AND value=?) AND (SELECT COUNT(*) FROM analytics_snapshots)<2000 AND (SELECT COUNT(*) FROM analytics_snapshots WHERE created>?)<60 AND NOT EXISTS(SELECT 1 FROM analytics_snapshots WHERE platform=? AND account_id=? AND created>?)",id,s.platform,s.accountId,s.scope,s.remoteId,s.start,s.end,t,key,oauth.value,t-86400,s.platform,s.accountId,t-60);
  if(!claim.meta?.changes)throw x.error('Refresh dibatasi (60 detik per akun, 60/24 jam workspace) atau kapasitas penuh.',429);
@@ -186,6 +207,6 @@ export async function analyticsRoute(req,e,x,u){
   }
   const finish=await x.run(e,"UPDATE analytics_snapshots SET channel_id=?,fetched_at=?,state='ready',data_json=? WHERE id=? AND state='reserved' AND EXISTS(SELECT 1 FROM oauth WHERE key=? AND value=?)",account.id,x.now(),JSON.stringify(data),id,key,oauth.value);
   if(!finish.meta?.changes)throw x.error('Koneksi berubah selama refresh. Ambil ulang secara eksplisit.',409);
-  return {...publicSnapshot(await x.one(e,'SELECT * FROM analytics_snapshots WHERE id=?',id)),cached:false};
+  return {...await snapshotView(e,x,await x.one(e,'SELECT * FROM analytics_snapshots WHERE id=?',id)),cached:false};
  }catch(err){await x.run(e,"UPDATE analytics_snapshots SET state='failed',reason=? WHERE id=? AND state='reserved'",controller.signal.aborted?'timeout':'refresh_failed',id);throw x.error(controller.signal.aborted?'Analytics refresh timeout.':err?.status===409?'Identitas/koneksi berubah. Periksa akun.':'Refresh analytics gagal. Periksa scope, quota dan koneksi.',err?.status===409?409:502)}finally{clearTimeout(timer)}
 }

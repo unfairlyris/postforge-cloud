@@ -1,4 +1,5 @@
 // Command center uses existing owner-only studio route and D1 schema.
+import {analyticsSummary} from './analytics.js';
 const JOB_STATES=['scheduled','uploading','processing','review','manual'];
 const parse=s=>{try{return JSON.parse(s)}catch{return null}};
 const idOK=s=>typeof s==='string'&&/^[a-zA-Z0-9:_-]{1,150}$/.test(s);
@@ -19,7 +20,7 @@ export function buildNotifications({events,failures,workers,storage,connected,no
 }
 export async function commandCenter(e,x){
  const t=x.now();
- const [counts,media,upcoming24,upcoming7,upcoming,failures,done,events,workerRows,settings,oauth,used]=await Promise.all([
+ const [counts,media,upcoming24,upcoming7,upcoming,failures,done,events,workerRows,settings,oauth,used,analytics]=await Promise.all([
  x.all(e,"SELECT platform,state,COUNT(*) AS total FROM posts GROUP BY platform,state"),
  x.all(e,"SELECT state,COUNT(*) AS total FROM media GROUP BY state"),
  x.one(e,"SELECT COUNT(*) AS total FROM posts WHERE state IN ('scheduled','manual') AND due>=? AND due<?",t,t+86400),
@@ -31,14 +32,15 @@ export async function commandCenter(e,x){
  x.all(e,"SELECT key,value FROM settings WHERE key LIKE 'studio:worker:%' ORDER BY key LIMIT 30"),
  x.all(e,"SELECT key,value FROM settings WHERE key IN ('paused','studio:prefs','studio:notification-read')"),
  x.one(e,"SELECT key FROM oauth WHERE key='youtube' OR key LIKE 'youtube:%' LIMIT 1"),
- x.one(e,"SELECT COALESCE(SUM(size),0) AS total FROM media WHERE state!='deleted'")
+ x.one(e,"SELECT COALESCE(SUM(size),0) AS total FROM media WHERE state!='deleted'"),
+ analyticsSummary(e,x)
  ]);
  const prefs=parse(settings.find(r=>r.key==='studio:prefs')?.value)||{};
  const savedRead=parse(settings.find(r=>r.key===readKey)?.value);const read=new Set(Array.isArray(savedRead)?savedRead.filter(idOK):[]);
  const workers=workerRows.flatMap(r=>{const v=parse(r.value);return v?[{...v,id:r.key.split(':').pop()}]:[]});
  const storage={enabled:!!e.MEDIA,used:Number(used?.total||0),limit:Math.min(8000000000,Math.max(1,Number(e.MAX_STORAGE_BYTES)||1000000000))};
  const notifications=buildNotifications({events,failures,workers,storage,connected:!!oauth,now:t,reads:read});
- return {at:t,counts,media,upcoming24:Number(upcoming24?.total||0),upcoming7:Number(upcoming7?.total||0),upcoming,failures,completed24:Number(done?.total||0),dailyTarget:Number(prefs.dailyTarget)||3,workers,storage,connected:!!oauth,paused:settings.find(r=>r.key==='paused')?.value!=='0',notifications,unread:notifications.filter(n=>!n.read).length};
+ return {at:t,analytics,counts,media,upcoming24:Number(upcoming24?.total||0),upcoming7:Number(upcoming7?.total||0),upcoming,failures,completed24:Number(done?.total||0),dailyTarget:Number(prefs.dailyTarget)||3,workers,storage,connected:!!oauth,paused:settings.find(r=>r.key==='paused')?.value!=='0',notifications,unread:notifications.filter(n=>!n.read).length};
 }
 export async function centerRoute(req,e,x,u){
  if(u.pathname==='/api/studio/center'&&req.method==='GET')return commandCenter(e,x);
