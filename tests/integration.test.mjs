@@ -856,11 +856,12 @@ test('durable workflow jobs: migration gate, replay, pause, expired lease, cance
  await workflowJobTick(e,x);assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,1);
  assert.equal((await action('req-a','cancel')).status,409);
  await enqueue('req-b','job-b');assert.equal((await(await action('req-b','cancel')).json()).job.state,'cancelled');
- await enqueue('req-c','job-c');db.prepare("UPDATE media SET name='changed' WHERE id='job-c'").run();await workflowJobTick(e,x);
+ await enqueue('req-c','job-c');time=Math.max(time,db.prepare("SELECT next_try FROM workflow_jobs WHERE id='req-c'").get().next_try);db.prepare("UPDATE media SET name='changed' WHERE id='job-c'").run();await workflowJobTick(e,x);
  r=db.prepare("SELECT * FROM workflow_jobs WHERE id='req-c'").get();assert.equal(r.state,'failed');assert.equal(r.error,'snapshot_changed');assert.equal((await action('req-c','retry')).status,409);
  await enqueue('req-d','job-d');db.prepare("UPDATE workflow_jobs SET state='running',attempts=3,lease_until=? WHERE id='req-d'").run(time-1);
  await workflowJobTick(e,x);assert.equal(db.prepare("SELECT state FROM workflow_jobs WHERE id='req-d'").get().state,'failed');
  assert.equal((await(await action('req-d','retry')).json()).job.state,'queued');
+ time=Math.max(time,db.prepare("SELECT next_try FROM workflow_jobs WHERE id='req-d'").get().next_try);
  await workflowJobTick(e,x);assert.equal(db.prepare("SELECT state FROM workflow_jobs WHERE id='req-d'").get().state,'succeeded');
  assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,2);
  const list=await(await call(e,path+'/jobs')).json();assert.equal(list.active,0);assert.equal(list.total,4);
