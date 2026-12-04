@@ -11,7 +11,7 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  page.on('pageerror',e=>errors.push(e.message));
  const now=Math.floor(Date.now()/1000),post={id:'p1',media_id:'m1',platform:'youtube',title:'Clip A',caption:'caption',state:'review',due:now,updated:now,error:'Mock failure',privacy:'private',attempts:2},media={id:'m1',name:'clip.mp4',state:'approved',created:now,size:100};
  const notification={id:'post:p1:'+now,severity:'error',title:'Publikasi perlu perhatian',detail:'Clip A',at:now,target:'jobs',postId:'p1'};
- let aiCalls=0;const aiPolicy={revision:0,enabled:true,dayRequests:5,monthRequests:50,dayTokens:10000,monthTokens:100000,dayCents:100,monthCents:500};let workspacePrefs={timezone:'Asia/Jakarta',dailyTarget:3,cleanup:false};let agentRows=[],flows=[];let read=false;const jobs=[];const submitted=[];const clouds=new Map();const transfers=new Map();const assignments=[];const sidecars=new Map();const presets=[{id:'preset1',kind:'publishing',name:'Gaming preset',category:'Gaming',favorite:false,platforms:['youtube','instagram'],privacy:'public',accountId:'legacy',title:'{{title}}',caption:'{{filename}} #gaming',overrides:{instagram:{caption:'IG {{title}}'}}},{id:'tags1',kind:'hashtags',name:'Gaming tags',category:'Gaming',favorite:true,hashtags:'#shorts #gaming'}];const freshMedia={id:'m2',name:'new-clip.mp4',state:'approved',created:now,size:100};const tt={id:'p3',media_id:'m1',platform:'tiktok',title:'TikTok Clip',caption:'caption',state:'manual',privacy:'private',due:now,updated:now};const ig={id:'p2',media_id:'m1',platform:'instagram',title:'Meta Clip',caption:'caption',state:'manual',privacy:'public',due:now,updated:now};
+ let aiCalls=0;let customPrompts=[];let batches=[];const aiPolicy={revision:0,enabled:true,dayRequests:5,monthRequests:50,dayTokens:10000,monthTokens:100000,dayCents:100,monthCents:500};let workspacePrefs={timezone:'Asia/Jakarta',dailyTarget:3,cleanup:false};let agentRows=[],flows=[];let read=false;const jobs=[];const submitted=[];const clouds=new Map();const transfers=new Map();const assignments=[];const sidecars=new Map();const presets=[{id:'preset1',kind:'publishing',name:'Gaming preset',category:'Gaming',favorite:false,platforms:['youtube','instagram'],privacy:'public',accountId:'legacy',title:'{{title}}',caption:'{{filename}} #gaming',overrides:{instagram:{caption:'IG {{title}}'}}},{id:'tags1',kind:'hashtags',name:'Gaming tags',category:'Gaming',favorite:true,hashtags:'#shorts #gaming'}];const freshMedia={id:'m2',name:'new-clip.mp4',state:'approved',created:now,size:100};const tt={id:'p3',media_id:'m1',platform:'tiktok',title:'TikTok Clip',caption:'caption',state:'manual',privacy:'private',due:now,updated:now};const ig={id:'p2',media_id:'m1',platform:'instagram',title:'Meta Clip',caption:'caption',state:'manual',privacy:'public',due:now,updated:now};
  const unscheduled=[{id:'draft-a',media_id:'m2',platform:'instagram',title:'Unscheduled A',caption:'',privacy:'private',state:'draft',due:now,updated:now,lease:0},{id:'draft-b',media_id:'m2',platform:'facebook',title:'Unscheduled B',caption:'',privacy:'private',state:'draft',due:now,updated:now,lease:0}];const plannerWrites=[];let policy={enabled:false,dailyCap:3,accountCap:3,gapMinutes:30};let recurring={revision:0,timezone:'Asia/Jakarta',slots:[],exceptions:[]};
  await page.route('https://postforge.test/**',async route=>{
   const u=new URL(route.request().url()),p=u.pathname;
@@ -19,8 +19,11 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
    let data={};
    if(p==='/api/state')data={posts:[post,ig,tt],media:[media,freshMedia],audit:[],storageEnabled:true,storageUsed:100,storageLimit:1000,fileLimit:80000000,paused:true};
    else if(p==='/api/studio'&&route.request().method()==='POST'){const d=route.request().postDataJSON();if(d.kind==='prefs')workspacePrefs={timezone:d.timezone,dailyTarget:d.dailyTarget,cleanup:d.cleanup};data={ok:true}}
-   else if(p==='/api/studio')data={prefs:workspacePrefs,counts:[{platform:'youtube',state:'review',total:5}],mediaCounts:[{state:'approved',total:1}],version:'0.5.0',accounts:[{accountId:'legacy',title:'Default channel',connected:true},{accountId:'UC_B',title:'Second channel',connected:false}],tiktok:{configured:true,pullReady:true,accounts:[{id:'TT_A',title:'TikTok Test',connected:true,expiresAt:now+86400}]},meta:{configured:true,accounts:[{target:'instagram:456',platform:'instagram',id:'456',title:'IG Test',connected:true,verifiedAt:now}]}};
-   else if(p==='/api/studio/ai'&&route.request().method()==='GET')data={ready:true,policy:aiPolicy,providers:[{id:'openai',name:'OpenAI',model:'fixture',configured:true,priced:true,pricing:'https://openai.com/api/pricing/'}],usage:{daily:{requests:aiCalls,tokens:aiCalls*120,micros:aiCalls*140},monthly:{requests:aiCalls,tokens:aiCalls*120,micros:aiCalls*140}},rows:[]};
+   else if(p==='/api/studio')data={prefs:workspacePrefs,metadata:[{id:'m1',transcript:'Fixture media transcript'}],counts:[{platform:'youtube',state:'review',total:5}],mediaCounts:[{state:'approved',total:1}],version:'0.5.0',accounts:[{accountId:'legacy',title:'Default channel',connected:true},{accountId:'UC_B',title:'Second channel',connected:false}],tiktok:{configured:true,pullReady:true,accounts:[{id:'TT_A',title:'TikTok Test',connected:true,expiresAt:now+86400}]},meta:{configured:true,accounts:[{target:'instagram:456',platform:'instagram',id:'456',title:'IG Test',connected:true,verifiedAt:now}]}};
+   else if(p==='/api/studio/ai'&&route.request().method()==='GET')data={ready:true,policy:aiPolicy,customTemplates:customPrompts,templates:[{id:'balanced-v1',name:'Balanced',version:1,tone:'natural'},...customPrompts.filter(r=>!r.archived).map(r=>({id:'custom-'+r.id+'-v'+r.revision,name:r.versions.at(-1).name,version:r.revision,tone:r.versions.at(-1).tone}))],batches,providers:[{id:'openai',name:'OpenAI',model:'fixture',configured:true,priced:true,pricing:'https://openai.com/api/pricing/'}],usage:{daily:{requests:aiCalls,tokens:aiCalls*120,micros:aiCalls*140},monthly:{requests:aiCalls,tokens:aiCalls*120,micros:aiCalls*140}},rows:[]};
+   else if(p==='/api/studio/ai/templates'){const d=route.request().postDataJSON();const old=customPrompts.find(r=>r.id===d.id);data={id:d.id,revision:d.revision+1,archived:false,versions:[...(old?.versions||[]),{version:d.revision+1,name:d.name,tone:d.tone,guidance:d.guidance,created:now}]};customPrompts=customPrompts.filter(r=>r.id!==d.id).concat(data)}
+   else if(p==='/api/studio/ai/batches'){const d=route.request().postDataJSON();if(d.action==='cancel'){const b=batches.find(v=>v.id===d.id);assert.equal(d.revision,b.revision);b.revision++;for(const i of b.items)if(i.state==='pending')i.state='cancelled';data=b}else{data={id:d.id,revision:1,created:now,items:d.ids.map(id=>({id,name:'clip.mp4',requestId:'aib-fixture-'+id,state:'pending'}))};batches.push(data)}}
+   else if(p==='/api/studio/ai/batches/item')data={id:u.searchParams.get('mediaId'),transcript:'Fixture media transcript',requestId:'aib-fixture-m1'}
    else if(p==='/api/studio/ai/preview')data={provider:'openai',model:'fixture',fingerprint:'mock-preview',inputCharacters:route.request().postDataJSON().transcript.length,reservedTokens:2000,maxOutput:1000,reservedMicros:3000,allowed:true};
    else if(p==='/api/studio/ai'){const d=route.request().postDataJSON();assert.equal(d.confirm,true);assert.equal(d.fingerprint,'mock-preview');aiCalls++;data={title:'AI fixture title',caption:'AI fixture caption',context:{platform:'youtube',template:'balanced-v1'},variants:[{title:'AI fixture title',caption:'AI fixture caption',hook:'Hook A',summary:'Summary A',hashtags:['#gaming']},{title:'Second fixture',caption:'Caption B',hook:'Hook B',summary:'Summary B',hashtags:[]}]};}
    else if(p==='/api/studio/workflows'){if(route.request().method()==='POST'){const d=route.request().postDataJSON();flows=[{id:d.id,...d.workflow,revision:d.revision+1}];data=flows[0]}else data={rows:flows,approvalReady:true,jobsReady:true,eventsReady:true,collections:[{id:'c1',name:'Highlights',path:'Highlights'},{id:'c2',name:'Gaming',path:'Highlights / Gaming'}],presets:[{id:'preset1',name:'Gaming preset',platforms:['youtube','instagram']}]}}
@@ -79,6 +82,32 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  assert.equal(await page.locator('#aiedit input[name=title]').inputValue(),'Second fixture');
  await page.locator('[data-ext=ai-variant][data-value="0"]').click();
  assert.equal(await page.locator('#aiedit input[name=title]').inputValue(),'Edited AI fixture');
+ await page.locator('[data-ext=ai-prompt-new]').click();
+ await page.locator('#aiprompt input[name=name]').fill('Custom fixture');
+ await page.locator('#aiprompt textarea[name=guidance]').fill('Be concise');
+ await page.locator('#aiprompt input[name=confirm]').check();
+ await page.locator('#aiprompt button[type=submit]').click();
+ await page.getByText('Custom fixture',{exact:true}).waitFor();
+ assert.equal(customPrompts.length,1);
+ await page.locator('[data-ext=ai-prompt-edit]').click();
+ await page.locator('#aiprompt textarea[name=guidance]').fill('Be accurate');
+ await page.locator('#aiprompt input[name=confirm]').check();
+ await page.locator('#aiprompt button[type=submit]').click();
+ await page.locator('dialog[open]').waitFor({state:'hidden'});
+ assert.equal(customPrompts[0].revision,2);assert.equal(customPrompts[0].versions.length,2);
+ await page.locator('#aibatch input[value=m1]').check();
+ page.once('dialog',d=>d.accept());
+ await page.locator('#aibatch button[type=submit]').click();
+ await page.locator('[data-ext=ai-batch-pick]').waitFor();
+ assert.equal(batches.length,1);
+ await page.reload();
+ await page.locator('[data-ext=ai-batch-pick]').waitFor();
+ await page.locator('[data-ext=ai-batch-pick]').click();
+ await page.waitForFunction(()=>document.querySelector('#aiform textarea[name=transcript]')?.value==='Fixture media transcript');
+ page.once('dialog',d=>d.accept());
+ await page.locator('[data-ext=ai-batch-cancel]').click();
+ await page.getByText('clip.mp4 · cancelled',{exact:true}).waitFor();
+ assert.equal(batches[0].items[0].state,'cancelled');assert.equal(aiCalls,1);
  await page.locator('.sidebar [data-go=jobs]').click();
  await page.locator('#jobfilters select[name=status]').selectOption('review');
  await page.locator('#jobfilters button[type=submit]').click();

@@ -1416,3 +1416,41 @@ test('AI variants bind template, source and platform to consent; history delete 
  bad=true;assert.equal((await post('',{...payload,id:'variants-b'})).status,502);assert.equal(calls,2);
  assert.ok(!JSON.stringify(db.prepare('SELECT * FROM ai_usage').all()).includes(input.transcript));
 });
+
+
+test('AI durable prompt revisions and batch snapshots: no duplicate charges, cancellation and reload',async()=>{
+ const {e,db}=setup(),path='/api/studio/ai',now=Math.floor(Date.now()/1000);db.exec(readFileSync(new URL('../migrations/0007_ai_usage.sql',import.meta.url),'utf8'));
+ Object.assign(e,{OPENAI_API_KEY:'test',OPENAI_MODEL:'fixture',OPENAI_INPUT_MICROS_PER_MILLION:'1000000',OPENAI_OUTPUT_MICROS_PER_MILLION:'1000000'});
+ for(const id of ['batch-a','batch-b','batch-c']){db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES(?,?,?,?,?,?)").run(id,id+'.mp4',100,'approved',now,'browser');db.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run('studio:metadata:'+id,JSON.stringify({transcript:'Source '+id}))}
+ let calls=0;
+ e.PF_FETCH=async(url,opts)=>{calls++;const p=JSON.parse(opts.body),i=JSON.parse(p.input);assert.equal(i.styleGuidance,'Keep it concise');assert.equal(i.transcript,'Source batch-a');assert.equal(i.batchId,undefined);return js({status:'completed',output:[{content:[{type:'output_text',text:JSON.stringify({variants:[{title:'Title',hook:'Hook',caption:'Caption',summary:'Summary',hashtags:['#gaming']}]})}]}],usage:{input_tokens:100,output_tokens:50,total_tokens:150}})};
+ const post=(s,data)=>call(e,path+s,{method:'POST',data});
+ assert.equal((await post('/policy',{revision:0,enabled:true,dayRequests:10,monthRequests:50,dayTokens:50000,monthTokens:500000,dayCents:100,monthCents:500,confirm:true})).status,200);
+ const prompt={action:'save',id:'test-prompt',revision:0,name:'Custom',tone:'natural',guidance:'Keep it concise',confirm:true};
+ assert.equal((await post('/templates',prompt)).status,200);assert.equal((await post('/templates',prompt)).status,409);
+ const batch={action:'create',id:'batch-1',ids:['batch-a','batch-b','batch-c'],confirm:true};
+ const b=await(await post('/batches',batch)).json();assert.equal(b.items.length,3);assert.equal((await(await post('/batches',batch)).json()).items[0].requestId,b.items[0].requestId);
+ assert.equal((await post('/batches',{...batch,ids:['batch-a']})).status,409);
+ const item=await(await call(e,path+'/batches/item?id=batch-1&mediaId=batch-a')).json();assert.equal(item.transcript,'Source batch-a');
+ const input={mode:'variants',provider:'openai',transcript:item.transcript,language:'Indonesia',template:'custom-test-prompt-v1',tone:'natural',platform:'youtube',count:1,sourceId:'batch-a',batchId:'batch-1'};
+ const preview=await(await post('/preview',input)).json();assert.equal(preview.requestId,item.requestId);assert.equal(preview.context.batchId,'batch-1');assert.equal(calls,0);
+ assert.equal((await post('',{...input,id:'another',fingerprint:preview.fingerprint,confirm:true})).status,409);
+ const {batchId,...standalone}=input;assert.equal((await post('',{...standalone,id:item.requestId,fingerprint:preview.fingerprint,confirm:true})).status,400);
+ const payload={...input,id:item.requestId,fingerprint:preview.fingerprint,confirm:true};
+ assert.equal((await post('',payload)).status,200);assert.equal((await(await post('',payload)).json()).replayed,true);assert.equal(calls,1);
+ let snap=await(await call(e,path)).json();assert.equal(snap.batches[0].items[0].state,'succeeded');assert.equal(snap.batches[0].items[0].hasResult,true);
+ assert.equal((await call(e,path+'/batches/item?id=batch-1&mediaId=batch-a')).status,409);
+ assert.equal((await(await post('/preview',input)).json()).allowed,false);
+ db.prepare("UPDATE settings SET value=? WHERE key='studio:metadata:batch-b'").run(JSON.stringify({transcript:'changed'}));
+ assert.equal((await call(e,path+'/batches/item?id=batch-1&mediaId=batch-b')).status,409);
+ assert.equal((await post('/batches',{action:'cancel',id:'batch-1',revision:1,confirm:true})).status,200);
+ snap=await(await call(e,path)).json();assert.deepEqual(snap.batches[0].items.map(i=>i.state),['succeeded','cancelled','cancelled']);
+ assert.equal((await call(e,path+'/batches/item?id=batch-1&mediaId=batch-c')).status,409);
+ assert.equal((await post('/templates',{...prompt,revision:1,guidance:'New guidance'})).status,200);
+ const stale={...standalone,template:'custom-test-prompt-v1'};assert.equal((await post('/preview',stale)).status,409);
+ snap=await(await call(e,path)).json();assert.equal(snap.customTemplates[0].versions.length,2);
+ assert.equal((await post('/templates',{action:'archive',id:'test-prompt',revision:2,confirm:true})).status,200);
+ assert.equal((await post('/preview',{...stale,template:'custom-test-prompt-v2'})).status,409);
+ assert.ok(!db.prepare("SELECT value FROM settings WHERE key='studio:ai-batch:batch-1'").get().value.includes('Source batch-a'));
+ assert.equal(calls,1);
+});

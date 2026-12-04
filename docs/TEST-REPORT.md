@@ -40,3 +40,6 @@ At commit ac0d69b4c9321a4e0512124c76c86e2bb75d34d0: 35/35 Node tests, 9/9 Python
 
 
 0.7.42: new AI variant/history regression passed; full Node result 56/57 due to mixed real/fixed clock in pre-existing durable job test (queued next_try crossed a second). 0.7.43 synchronizes fixture clock with stored next_try on enqueue/retry; no production execution guard change. CI required.
+
+
+0.7.43 all four checks passed (57 Node, 17 Python each OS). 0.7.44 adds custom prompt and durable batch regression; exact commit CI pending.
