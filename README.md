@@ -1,6 +1,6 @@
-# PostForge Cloud / 0.7.48
+# PostForge Cloud / 0.7.49
 
-Current checkpoint: 07C.2b Facebook Reel analytics adapter (default disabled, live permissions unverified). Instagram and TikTok analytics unavailable. Migrations 0009–0010 code only; production migration not authorized. R2 deferred.
+Current checkpoint: 07C.2c gated TikTok public-video analytics and Facebook Reel analytics. Both default disabled; Instagram unavailable. Migrations 0009–0011 code only; R2 deferred.
 
 **Studio extension:** see [STUDIO-API.md](docs/STUDIO-API.md) for current capabilities, read-only API keys, worker heartbeat, YouTube statistics and known limitations. Automatic cleanup defaults OFF unless enabled by the owner. v0.3.0 adds bulk operations, draft-generating rules, drag-and-drop planner, optional AI Studio and YouTube Analytics, metadata backup/limited restore, dark theme, and an optional folder watcher. Legacy setup instructions below remain relevant.
 

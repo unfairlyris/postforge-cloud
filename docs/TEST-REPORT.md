@@ -55,3 +55,6 @@ At commit ac0d69b4c9321a4e0512124c76c86e2bb75d34d0: 35/35 Node tests, 9/9 Python
 
 
 0.7.47 all 4 CI green, 61 Node and 17 Python each OS. 0.7.48 adds gated Facebook analytics; exact SHA CI required; no live verification.
+
+
+0.7.48 4/4 CI green at 09354b5af11b281277e47cb07554159b0144c140 (62 Node, Linux 17). 0.7.49 adds TikTok mocked public ID/receipt and token fence tests; exact SHA CI required.

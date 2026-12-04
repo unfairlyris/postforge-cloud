@@ -1,7 +1,7 @@
 // Explicit owner refresh only. Source-specific metrics; no revenue or inferred publication.
 import {wallStamp} from './timezone.js';
 import {metaSnapshot,metaConfigured,metaTargetAccess} from './meta.js';
-import {tiktokSnapshot} from './tiktok.js';
+import {tiktokSnapshot,tiktokAnalyticsAccess} from './tiktok.js';
 const retention=30*86400,cacheTTL=900,capacity=2000,dayCap=60;
 const metrics=['views','estimatedMinutesWatched','averageViewDuration','averageViewPercentage','subscribersGained'];
 const metricInfo=[{id:'views',unit:'count'},{id:'estimatedMinutesWatched',unit:'minutes'},{id:'averageViewDuration',unit:'seconds'},{id:'averageViewPercentage',unit:'percent'},{id:'subscribersGained',unit:'count'}];
@@ -11,9 +11,12 @@ const parse=v=>{try{return JSON.parse(v)}catch{return null}};
 const text=(v,n)=>typeof v==='string'?v.slice(0,n):null;
 const count=v=>typeof v==='string'&&/^\d{1,24}$/.test(v)?v:typeof v==='number'&&Number.isSafeInteger(v)&&v>=0?String(v):null;
 const number=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0?v:null;
-const oauthKey=(a,p='youtube')=>p==='facebook'?'meta:facebook:'+a:a==='legacy'?'youtube':'youtube:'+a;
+const oauthKey=(a,p='youtube')=>p==='facebook'?'meta:facebook:'+a:p==='tiktok'?'tiktok:'+a:a==='legacy'?'youtube':'youtube:'+a;
 const numeric=v=>typeof v==='string'&&/^\d{1,32}$/.test(v);
-const validAccount=(a,p)=>p==='facebook'?numeric(a):valid(a);
+const validAccount=(a,p)=>p==='facebook'?numeric(a):p==='tiktok'?typeof a==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(a):valid(a);
+const ttMetrics=['view_count','like_count','comment_count','share_count'];
+const ttConfigured=e=>e.ENABLE_TIKTOK_ANALYTICS==='1'&&!!(e.TIKTOK_CLIENT_KEY&&e.TIKTOK_CLIENT_SECRET);
+const ttReady=async(e,x)=>await multiReady(e,x)&&!!await x.one(e,"SELECT name FROM sqlite_master WHERE type='trigger' AND name='analytics_tiktok_reconnect'");
 const fbScopes=['read_insights','pages_manage_engagement','pages_read_engagement'];
 const fbMetrics=['blue_reels_play_count','fb_reels_total_plays'];
 const fbConfigured=e=>e.ENABLE_FACEBOOK_ANALYTICS==='1'&&e.META_GRAPH_VERSION==='v27.0'&&metaConfigured(e);
@@ -24,15 +27,15 @@ const multiReady=async(e,x)=>!!await x.one(e,"SELECT name FROM sqlite_master WHE
 const platforms=['youtube','instagram','facebook','tiktok'];
 async function requirePlatform(platform,e,x){
  if(!platforms.includes(platform))throw x.error('Platform analytics invalid.');
- if(platform==='youtube'||platform==='facebook'&&fbConfigured(e)&&await fbReady(e,x))return;
+ if(platform==='youtube'||platform==='facebook'&&fbConfigured(e)&&await fbReady(e,x)||platform==='tiktok'&&ttConfigured(e)&&await ttReady(e,x))return;
  throw x.error('Analytics platform belum tersedia. Periksa capability dan scope.',503);
 }
 async function capabilities(e,x,accounts){
- const [meta,tt,fbSchema]=await Promise.all([metaSnapshot(e,x),tiktokSnapshot(e,x),fbReady(e,x)]);
+ const [meta,tt,fbSchema,ttSchema]=await Promise.all([metaSnapshot(e,x),tiktokSnapshot(e,x),fbReady(e,x),ttReady(e,x)]);
  return [
   {id:'youtube',status:'supported',accounts,requiredScopes:['youtube.readonly','yt-analytics.readonly'],scopesVerified:false},
   ...['instagram','facebook'].map(id=>({id,status:id==='facebook'&&fbSchema&&fbConfigured(e)?'supported':id==='facebook'?'disabled':'not_implemented',configured:meta.configured,accounts:meta.accounts.filter(a=>a.platform===id).map(a=>({accountId:a.id,title:a.title,connected:a.connected,target:a.target,analysisTask:a.analysisTask})),requiredScopes:id==='instagram'?['instagram_manage_insights','instagram_basic','pages_read_engagement']:fbScopes,scopesVerified:false,reason:id==='instagram'?'Credential Insights belum terverifikasi.':'Memerlukan migration 0010, ENABLE_FACEBOOK_ANALYTICS=1, Graph v27.0, izin dan tugas ANALYZE.'})),
-  {id:'tiktok',status:'not_implemented',configured:tt.configured,accounts:tt.accounts.map(a=>({accountId:a.id,title:a.title,connected:a.connected})),requiredScopes:['video.list'],scopesVerified:false,reason:'Login Inbox tidak meminta video.list; publish ID bukan ID video publik.'}
+  {id:'tiktok',status:ttSchema&&ttConfigured(e)?'supported':'disabled',configured:tt.configured,accounts:tt.accounts.map(a=>({accountId:a.id,title:a.title,connected:a.connected,analyticsScope:a.analyticsScope,analyticsTokenActive:a.analyticsTokenActive})),requiredScopes:['video.list','video.upload','user.info.basic'],scopesVerified:false,reason:'Memerlukan migration 0011, ENABLE_TIKTOK_ANALYTICS=1, izin video.list eksplisit dan ID video publik yang cocok dengan receipt.'}
  ];
 }
 export async function cleanupAnalytics(e,x){
@@ -41,6 +44,10 @@ export async function cleanupAnalytics(e,x){
 }
 function dates(t,days){const today=wallStamp(t*1000,zone).slice(0,10),end=Date.parse(today+'T00:00:00Z')-86400000;return {start:new Date(end-(days-1)*86400000).toISOString().slice(0,10),end:new Date(end).toISOString().slice(0,10)}}
 function selection(d,t,x){
+ if(d.platform==='tiktok'){
+  if(!validAccount(d.accountId,'tiktok')||d.scope!=='video'||!numeric(d.remoteId)||!valid(d.postId))throw x.error('Pilih post lokal dan masukkan ID video publik TikTok.');
+  return {platform:'tiktok',accountId:d.accountId,scope:'video',remoteId:d.remoteId,postId:d.postId,start:'',end:''};
+ }
  if(d.platform==='facebook'){
   if(!numeric(d.accountId)||d.scope!=='video'||!numeric(d.remoteId))throw x.error('Pilih Page dan Reel terverifikasi.');
   return {platform:'facebook',accountId:d.accountId,scope:'video',remoteId:d.remoteId,start:'',end:''};
@@ -54,18 +61,22 @@ function selection(d,t,x){
  return {platform:'youtube',accountId,scope,remoteId,days,...range};
 }
 async function targets(e,x,a,platform='youtube'){
+ if(platform==='tiktok'){
+  const rows=await x.all(e,"SELECT p.id AS post_id,p.remote_id AS receipt,p.title FROM posts p JOIN settings s ON s.key='studio:tt-target:'||p.id JOIN settings ev ON ev.key='studio:remote:'||p.id WHERE p.platform='tiktok' AND p.state='published' AND s.value=? AND p.remote_id IS NOT NULL AND json_extract(CASE WHEN json_valid(ev.value) THEN ev.value ELSE '{}' END,'$.publishId')=p.remote_id AND json_extract(CASE WHEN json_valid(ev.value) THEN ev.value ELSE '{}' END,'$.accountId')=? AND json_extract(CASE WHEN json_valid(ev.value) THEN ev.value ELSE '{}' END,'$.status')='PUBLISH_COMPLETE' ORDER BY p.updated DESC,p.id LIMIT 50",a,a);
+  return rows.filter(r=>valid(r.post_id)&&typeof r.receipt==='string'&&r.receipt.length>0&&r.receipt.length<=200).map(r=>({...r,remote_id:r.post_id}));
+ }
  if(platform==='facebook'){
   const rows=await x.all(e,"SELECT p.remote_id,MIN(p.id) AS post_id,MAX(p.updated) AS updated FROM posts p JOIN settings s ON s.key='studio:meta-target:'||p.id JOIN settings ev ON ev.key='studio:remote:'||p.id WHERE p.platform='facebook' AND p.state='published' AND s.value=? AND p.remote_id IS NOT NULL AND json_extract(CASE WHEN json_valid(ev.value) THEN ev.value ELSE '{}' END,'$.remoteId')=p.remote_id AND json_extract(CASE WHEN json_valid(ev.value) THEN ev.value ELSE '{}' END,'$.accountId')=? AND json_extract(CASE WHEN json_valid(ev.value) THEN ev.value ELSE '{}' END,'$.state')='published' GROUP BY p.remote_id ORDER BY updated DESC,p.remote_id LIMIT 50",'facebook:'+a,a);
   return rows.filter(r=>numeric(r.remote_id));
  }
  return (await x.all(e,"SELECT remote_id,MIN(id) AS post_id,MAX(updated) AS updated FROM posts WHERE platform='youtube' AND remote_id IS NOT NULL AND "+accountExpr+"=? GROUP BY remote_id ORDER BY updated DESC,remote_id LIMIT 50",a)).filter(r=>valid(r.remote_id))}
 function publicSnapshot(r){return {id:r.id,platform:r.platform,accountId:r.account_id,channelId:r.channel_id,scope:r.scope,remoteId:r.remote_id,startDate:r.start_date,endDate:r.end_date,created:r.created,fetchedAt:r.fetched_at,state:r.state,reason:r.reason,data:r.data_json?parse(r.data_json):null}}
-async function api(e,x,token,url,controller){
- const r=await(e.PF_FETCH||fetch)(url,{headers:{Authorization:'Bearer '+token},redirect:'error',signal:controller.signal});
- if(!r.ok){try{await r.body?.cancel()}catch{}throw x.error('YouTube API ('+r.status+'). Periksa scope, quota dan akun.',502)}
+async function api(e,x,token,url,controller,body){
+ const r=await(e.PF_FETCH||fetch)(url,{headers:{Authorization:'Bearer '+token,...(body?{'Content-Type':'application/json'}:{})},...(body?{method:'POST',body:JSON.stringify(body)}:{}),redirect:'error',signal:controller.signal});
+ if(!r.ok){try{await r.body?.cancel()}catch{}throw x.error('Provider API ('+r.status+'). Periksa scope, quota dan akun.',502)}
  const reader=r.body?.getReader();if(!reader)throw x.error('Response kosong.',502);
  let size=0,s='',decoder=new TextDecoder();
- try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>524288){await reader.cancel();throw x.error('Response terlalu besar.',502)}s+=decoder.decode(value,{stream:true})}s+=decoder.decode();const v=parse(s);if(!v||typeof v!=='object')throw x.error('Response invalid.',502);return v}finally{reader.releaseLock()}
+ try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>524288){await reader.cancel();throw x.error('Response terlalu besar.',502)}s+=decoder.decode(value,{stream:true})}s+=decoder.decode();const v=JSON.parse(s,(k,v,ctx)=>typeof v==='number'&&!Number.isSafeInteger(v)&&Number.isInteger(v)&&/^\d{1,24}$/.test(ctx?.source||'')?ctx.source:v);if(!v||typeof v!=='object')throw x.error('Response invalid.',502);return v}finally{reader.releaseLock()}
 }
 async function facebookReport(e,x,s,ctx,controller){
  const get=(path,token=ctx.token)=>api(e,x,token,'https://graph.facebook.com/v27.0/'+path,controller);
@@ -85,6 +96,18 @@ async function facebookReport(e,x,s,ctx,controller){
  }
  const values=fbMetrics.map(id=>({id,unit:'count',value:by.get(id)??null})),available=values.filter(v=>v.value!==null).length;
  return {source:'facebook_video_insights',aggregation:'lifetime',metrics:values,status:available===values.length?'complete':available?'partial':'unavailable'};
+}
+async function tiktokReport(e,x,s,ctx,receipt,controller){
+ const get=async(path,body)=>{const raw=await api(e,x,ctx.token,'https://open.tiktokapis.com'+path,controller,body);if(raw.error?.code!=='ok'||!raw.data)throw x.error('TikTok API tidak tersedia atau scope ditolak.',502);return raw.data};
+ const me=await get('/v2/user/info/?fields=open_id');if(me.user?.open_id!==s.accountId)throw x.error('Identitas TikTok tidak cocok.',409);
+ const status=await get('/v2/post/publish/status/fetch/',{publish_id:receipt});
+ const ids=status.publicaly_available_post_id;
+ if(status.status!=='PUBLISH_COMPLETE'||!Array.isArray(ids)||ids.length>20||!ids.every(v=>numeric(count(v)))||!ids.map(count).includes(s.remoteId))throw x.error('ID video publik tidak cocok dengan receipt atau belum disetujui.',409);
+ const raw=await get('/v2/video/query/?fields=id,'+ttMetrics.join(','),{filters:{video_ids:[s.remoteId]}});
+ if(!Array.isArray(raw.videos)||raw.videos.length!==1||raw.videos[0]?.id!==s.remoteId)throw x.error('Video tidak terverifikasi milik akun TikTok.',409);
+ const values=ttMetrics.map(id=>{const n=raw.videos[0][id];if(n!=null&&count(n)===null)throw x.error('Metric TikTok invalid.',502);return {id,unit:'count',value:count(n)}});
+ const available=values.filter(v=>v.value!==null).length;
+ return {source:'tiktok_display_api',aggregation:'lifetime',postId:s.postId,metrics:values,status:available===values.length?'complete':available?'partial':'unavailable'};
 }
 function dailyReport(raw,s,x){
  const columns=['day',...metrics],headers=raw.columnHeaders;
@@ -113,12 +136,13 @@ export async function analyticsRoute(req,e,x,u){
  }
  if(method==='GET'&&p==='/api/studio/analytics/detail'){
   const id=u.searchParams.get('id');if(!valid(id))throw x.error('ID invalid.');
-  const row=await x.one(e,"SELECT * FROM analytics_snapshots WHERE id=? AND platform=? AND created>? AND COALESCE(reason,'')!='disconnected' AND EXISTS(SELECT 1 FROM oauth WHERE key=CASE WHEN analytics_snapshots.platform='facebook' THEN 'meta:facebook:'||analytics_snapshots.account_id WHEN analytics_snapshots.account_id='legacy' THEN 'youtube' ELSE 'youtube:'||analytics_snapshots.account_id END)",id,platform,t-retention);
+  const row=await x.one(e,"SELECT * FROM analytics_snapshots WHERE id=? AND platform=? AND created>? AND COALESCE(reason,'')!='disconnected' AND EXISTS(SELECT 1 FROM oauth WHERE key=CASE WHEN analytics_snapshots.platform='facebook' THEN 'meta:facebook:'||analytics_snapshots.account_id WHEN analytics_snapshots.platform='tiktok' THEN 'tiktok:'||analytics_snapshots.account_id WHEN analytics_snapshots.account_id='legacy' THEN 'youtube' ELSE 'youtube:'||analytics_snapshots.account_id END)",id,platform,t-retention);
   if(!row)throw x.error('Snapshot tidak tersedia.',404);return publicSnapshot(row);
  }
  if(method==='GET'&&p==='/api/studio/analytics/videos'){
   const a=u.searchParams.get('accountId')||'legacy';if(!validAccount(a,platform))throw x.error('Akun invalid.');
-  return {rows:await x.one(e,'SELECT key FROM oauth WHERE key=?',oauthKey(a,platform))?await targets(e,x,a,platform):[]};
+  const rows=await x.one(e,'SELECT key FROM oauth WHERE key=?',oauthKey(a,platform))?await targets(e,x,a,platform):[];
+  return {rows:platform==='tiktok'?rows.map(({receipt,...row})=>row):rows};
  }
  if(method!=='POST'||!['/api/studio/analytics','/api/studio/youtube'].includes(p))throw x.error('Not found.',404);
  const d=await x.body(req);await requirePlatform(d.platform??'youtube',e,x);
@@ -129,23 +153,26 @@ export async function analyticsRoute(req,e,x,u){
  const key=oauthKey(s.accountId,s.platform),oauth=await x.one(e,'SELECT value FROM oauth WHERE key=?',key);
  if(!oauth)throw x.error('Akun tidak terhubung.',409);
  const local=await targets(e,x,s.accountId,s.platform);
- if(s.scope==='video'&&!local.some(r=>r.remote_id===s.remoteId))throw x.error('Video bukan target akun terdaftar atau di luar 50 terbaru.',409);
- const fb=s.platform==='facebook'?await metaTargetAccess(e,x,'facebook:'+s.accountId):null;
+ const ttLocal=s.platform==='tiktok'?local.find(r=>r.post_id===s.postId):null;
+ if(s.scope==='video'&&!(s.platform==='tiktok'?ttLocal:local.some(r=>r.remote_id===s.remoteId)))throw x.error('Video bukan target akun terdaftar atau di luar 50 terbaru.',409);
+ const fb=s.platform==='facebook'?await metaTargetAccess(e,x,'facebook:'+s.accountId):null,tt=s.platform==='tiktok'?await tiktokAnalyticsAccess(e,x,s.accountId):null;
+ if(tt&&tt.credential!==oauth.value)throw x.error('Koneksi TikTok berubah.',409);
  if(fb&&(fb.credential!==oauth.value||fb.account.analysisTask!==true||fb.account.pageId!==s.accountId))throw x.error('Page/ANALYZE belum terverifikasi.',409);
  const prior=await x.one(e,"SELECT * FROM analytics_snapshots WHERE platform=? AND account_id=? AND scope=? AND remote_id=? AND start_date=? AND end_date=? AND state='ready' AND created>? AND fetched_at>? AND EXISTS(SELECT 1 FROM oauth WHERE key=? AND value=?) ORDER BY fetched_at DESC,id DESC LIMIT 1",s.platform,s.accountId,s.scope,s.remoteId,s.start,s.end,t-retention,t-cacheTTL,key,oauth.value);
- if(prior)return {...publicSnapshot(prior),cached:true};
+ if(prior){if(tt&&parse(prior.data_json)?.postId!==s.postId)throw x.error('Snapshot video terikat ke post berbeda.',409);return {...publicSnapshot(prior),cached:true};}
  await cleanupAnalytics(e,x);
  const id=x.id(),claim=await x.run(e,"INSERT INTO analytics_snapshots(id,platform,account_id,scope,remote_id,start_date,end_date,created,state) SELECT ?,?,?,?,?,?,?,?,'reserved' WHERE EXISTS(SELECT 1 FROM oauth WHERE key=? AND value=?) AND (SELECT COUNT(*) FROM analytics_snapshots)<2000 AND (SELECT COUNT(*) FROM analytics_snapshots WHERE created>?)<60 AND NOT EXISTS(SELECT 1 FROM analytics_snapshots WHERE platform=? AND account_id=? AND created>?)",id,s.platform,s.accountId,s.scope,s.remoteId,s.start,s.end,t,key,oauth.value,t-86400,s.platform,s.accountId,t-60);
  if(!claim.meta?.changes)throw x.error('Refresh dibatasi (60 detik per akun, 60/24 jam workspace) atau kapasitas penuh.',429);
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),20000);
  try{
   const timedEnv={...e,PF_FETCH:(url,opts={})=>(e.PF_FETCH||fetch)(url,{...opts,signal:controller.signal})};
-  const {token,account}=fb||await x.accountAccess(timedEnv,s.accountId,true);
-  if(!valid(account?.id)||!token)throw x.error('Identitas akun invalid.',502);
+  const {token,account}=fb||tt||await x.accountAccess(timedEnv,s.accountId,true);
+  if(!validAccount(account?.id,s.platform)||!token)throw x.error('Identitas akun invalid.',502);
   if((await x.one(e,'SELECT value FROM oauth WHERE key=?',key))?.value!==oauth.value)throw x.error('Koneksi berubah; ulangi refresh.',409);
   const get=url=>api(e,x,token,url,controller),base='https://www.googleapis.com/youtube/v3/';
   let data;
-  if(fb){data=await facebookReport(e,x,s,fb,controller);data.postId=local.find(v=>v.remote_id===s.remoteId).post_id;if(!(await targets(e,x,s.accountId,s.platform)).some(v=>v.remote_id===s.remoteId&&v.post_id===data.postId))throw x.error('Target Reel berubah.',409);
+  if(tt){data=await tiktokReport(e,x,s,tt,ttLocal.receipt,controller);if(!(await targets(e,x,s.accountId,s.platform)).some(v=>v.post_id===s.postId&&v.receipt===ttLocal.receipt))throw x.error('Receipt berubah.',409);
+  }else if(fb){data=await facebookReport(e,x,s,fb,controller);data.postId=local.find(v=>v.remote_id===s.remoteId).post_id;if(!(await targets(e,x,s.accountId,s.platform)).some(v=>v.remote_id===s.remoteId&&v.post_id===data.postId))throw x.error('Target Reel berubah.',409);
   }else if(s.scope==='lifetime'){
    const c=await get(base+'channels?part=snippet,statistics&mine=true'),channel=c.items?.length===1?c.items[0]:null;if(channel?.id!==account.id)throw x.error('Channel tidak cocok.',409);
    const ids=local.map(r=>r.remote_id),raw=ids.length?await get(base+'videos?part=snippet,statistics,status&id='+encodeURIComponent(ids.join(','))):{items:[]};

@@ -29,11 +29,21 @@ async function identity(e,x,token,expected){
  if(v.user?.open_id!==expected)throw x.error('Identitas akun TikTok tidak cocok.',409);
  return {id:expected,title:String(v.user.display_name||expected).slice(0,150),verifiedAt:x.now()};
 }
-function tokenRecord(v,t){return {id:v.open_id,token:v.access_token,exp:t+Math.min(v.expires_in,86400),refresh:typeof v.refresh_token==='string'?v.refresh_token:null,refreshExp:Number.isFinite(v.refresh_expires_in)&&v.refresh_expires_in>0?t+v.refresh_expires_in:0};}
-async function access(e,x,a){
+function tokenRecord(v,t){return {analyticsScope:String(v.scope||'').split(',').includes('video.list'),id:v.open_id,token:v.access_token,exp:t+Math.min(v.expires_in,86400),refresh:typeof v.refresh_token==='string'?v.refresh_token:null,refreshExp:Number.isFinite(v.refresh_expires_in)&&v.refresh_expires_in>0?t+v.refresh_expires_in:0};}
+async function credential(e,x,a){
  if(!configured(e)||!goodId(a))throw x.error('TikTok belum dikonfigurasi atau akun invalid.',409);
  const row=await x.one(e,'SELECT value FROM oauth WHERE key=?',tk(a));if(!row)throw x.error('Akun TikTok terputus.',409);
- const saved=await x.unseal(e,row.value);if(saved.id!==a||typeof saved.token!=='string')throw x.error('Identitas token tidak cocok.',409);
+ const saved=await x.unseal(e,row.value);if(!saved||saved.id!==a||typeof saved.token!=='string'||!saved.token)throw x.error('Identitas token tidak cocok.',409);
+ return {row,saved};
+}
+// No token refresh in analytics: reserve against the exact current credential.
+export async function tiktokAnalyticsAccess(e,x,a){
+ const {row,saved}=await credential(e,x,a);
+ if(saved.analyticsScope!==true||!Number.isFinite(saved.exp)||saved.exp<=x.now()+120)throw x.error('Reconnect TikTok dengan izin video.list dan token aktif.',409);
+ return {token:saved.token,account:{id:a},credential:row.value};
+}
+async function access(e,x,a){
+ const {row,saved}=await credential(e,x,a);
  if(saved.exp>x.now()+120)return saved.token;
  if(!saved.refresh||saved.refreshExp<=x.now()+60)throw x.error('Token TikTok kedaluwarsa. Login ulang akun yang sama.',409);
  const lockKey='studio:tt-refresh-lock:'+a,lock=x.random(),t=x.now();
@@ -46,7 +56,7 @@ async function access(e,x,a){
   if(v.open_id!==a)throw x.error('Identitas refresh token tidak cocok.',409);
   const fresh=tokenRecord(v,x.now());if(!fresh.refresh||!fresh.refreshExp)throw x.error('Refresh token baru tidak tersedia. Login ulang.',409);
   const account=parse(await get(e,x,ak(a)));if(!account||account.id!==a)throw x.error('Identitas akun tidak ditemukan.',409);
-  const result=await e.DB.batch([e.DB.prepare("UPDATE oauth SET value=? WHERE key=? AND value=? AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)").bind(await x.seal(e,fresh),tk(a),row.value,lockKey,lockValue),e.DB.prepare("UPDATE settings SET value=? WHERE key=? AND changes()=1").bind(JSON.stringify({...account,expiresAt:fresh.exp,refreshExpiresAt:fresh.refreshExp}),ak(a))]);
+  const result=await e.DB.batch([e.DB.prepare("UPDATE oauth SET value=? WHERE key=? AND value=? AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)").bind(await x.seal(e,fresh),tk(a),row.value,lockKey,lockValue),e.DB.prepare("UPDATE settings SET value=? WHERE key=? AND changes()=1").bind(JSON.stringify({...account,expiresAt:fresh.exp,refreshExpiresAt:fresh.refreshExp,analyticsScope:fresh.analyticsScope}),ak(a))]);
   if(!result[0].meta?.changes)throw x.error('Koneksi berubah saat refresh; login ulang bila diperlukan.',409);
   return fresh.token;
  }finally{await x.run(e,'DELETE FROM settings WHERE key=? AND value=?',lockKey,lockValue)}
@@ -54,7 +64,7 @@ async function access(e,x,a){
 export async function tiktokSnapshot(e,x){
  const [rows,keys]=await Promise.all([x.all(e,"SELECT key,value FROM settings WHERE key LIKE 'studio:tt-account:%' ORDER BY key LIMIT 30"),x.all(e,"SELECT key FROM oauth WHERE key LIKE 'tiktok:%'")]);
  const connected=new Set(keys.map(k=>k.key));
- return {configured:configured(e),pullReady:pullReady(e),accounts:rows.flatMap(row=>{const v=parse(row.value);return v&&goodId(v.id)?[{id:v.id,title:v.title,verifiedAt:v.verifiedAt,expiresAt:v.expiresAt,refreshExpiresAt:v.refreshExpiresAt||null,connected:connected.has(tk(v.id))&&(v.expiresAt>x.now()||v.refreshExpiresAt>x.now()),refreshAvailable:connected.has(tk(v.id))&&v.refreshExpiresAt>x.now()}]:[]})};
+ return {configured:configured(e),pullReady:pullReady(e),accounts:rows.flatMap(row=>{const v=parse(row.value);return v&&goodId(v.id)?[{id:v.id,title:v.title,verifiedAt:v.verifiedAt,analyticsScope:v.analyticsScope===true,analyticsTokenActive:v.expiresAt>x.now()+120,expiresAt:v.expiresAt,refreshExpiresAt:v.refreshExpiresAt||null,connected:connected.has(tk(v.id))&&(v.expiresAt>x.now()||v.refreshExpiresAt>x.now()),refreshAvailable:connected.has(tk(v.id))&&v.refreshExpiresAt>x.now()}]:[]})};
 }
 export async function tiktokRoute(req,e,x,u){
  const p=u.pathname,method=req.method;
@@ -62,18 +72,20 @@ export async function tiktokRoute(req,e,x,u){
  if(!configured(e))throw x.error('Set TIKTOK_CLIENT_KEY dan TIKTOK_CLIENT_SECRET.',503);
  if(p==='/api/studio/tiktok/start'&&method==='POST'){
   const d=await x.body(req),target=d.accountId||null;if(target!==null&&!goodId(target))throw x.error('Akun invalid.');
-  const state=x.random();await put(e,x,'studio:tt-oauth-state',await x.seal(e,{state,target,exp:x.now()+600}));
-  const url=new URL('https://www.tiktok.com/v2/auth/authorize/');url.search=new URLSearchParams({client_key:e.TIKTOK_CLIENT_KEY,response_type:'code',scope:'user.info.basic,video.upload',redirect_uri:callback(e),state,disable_auto_auth:'1'});return {url:url.href};
+  const analytics=d.analytics===true;if(analytics&&(e.ENABLE_TIKTOK_ANALYTICS!=='1'||d.confirm!==true||!target))throw x.error('Izin Analytics eksplisit dan akun reconnect wajib.',409);
+  const state=x.random();await put(e,x,'studio:tt-oauth-state',await x.seal(e,{state,target,analytics,exp:x.now()+600}));
+  const url=new URL('https://www.tiktok.com/v2/auth/authorize/');url.search=new URLSearchParams({client_key:e.TIKTOK_CLIENT_KEY,response_type:'code',scope:'user.info.basic,video.upload'+(analytics?',video.list':''),redirect_uri:callback(e),state,disable_auto_auth:'1'});return {url:url.href};
  }
  if(p==='/api/studio/tiktok/callback'&&method==='GET'){
   const raw=await get(e,x,'studio:tt-oauth-state');if(!raw)throw x.error('OAuth state invalid.',403);
   const s=await x.unseal(e,raw),code=u.searchParams.get('code');if(!code||s.exp<x.now()||!await x.equal(s.state,u.searchParams.get('state')))throw x.error('OAuth state invalid.',403);
   if(!(await x.run(e,"DELETE FROM settings WHERE key='studio:tt-oauth-state' AND value=?",raw)).meta?.changes)throw x.error('OAuth state consumed.',403);
   const v=await exchange(e,x,{grant_type:'authorization_code',code,redirect_uri:callback(e)});
+  if(s.analytics===true&&(!String(v.scope||'').split(',').includes('video.list')||e.ENABLE_TIKTOK_ANALYTICS!=='1'))throw x.error('Izin Analytics belum diberikan.',409);
   if(s.target&&s.target!==v.open_id)throw x.error('Reconnect menggunakan akun berbeda.',409);
   const a=await identity(e,x,v.access_token,v.open_id);const old=await get(e,x,ak(a.id));
   if(!old&&(await x.one(e,"SELECT COUNT(*) AS n FROM settings WHERE key LIKE 'studio:tt-account:%'")).n>=30)throw x.error('Batas akun TikTok tercapai.',409);
-  const saved=tokenRecord(v,x.now());a.expiresAt=saved.exp;a.refreshExpiresAt=saved.refreshExp;
+  const saved=tokenRecord(v,x.now());a.expiresAt=saved.exp;a.refreshExpiresAt=saved.refreshExp;a.analyticsScope=saved.analyticsScope;
   await e.DB.batch([e.DB.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').bind(ak(a.id),JSON.stringify(a)),e.DB.prepare('INSERT INTO oauth(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').bind(tk(a.id),await x.seal(e,saved))]);
   return {redirect:e.APP_ORIGIN+'/#settings'};
  }

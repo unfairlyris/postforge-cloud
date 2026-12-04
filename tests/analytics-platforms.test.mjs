@@ -90,3 +90,41 @@ test('Facebook Reel refresh uses shared accounting, local evidence and verified 
  assert.equal(db.prepare("SELECT COUNT(*) n FROM analytics_snapshots WHERE state='ready'").get().n,0);
  db.close();
 });
+
+test('TikTok analytics verifies exact public int64 ID against completed receipt and scoped account',async()=>{
+ const {db,call,e}=fixture(),now=2000000000,id='7361234567890123456';
+ Object.assign(e,{ENABLE_TIKTOK_ANALYTICS:'1',TIKTOK_CLIENT_KEY:'fixture',TIKTOK_CLIENT_SECRET:'fixture'});
+ const payload={platform:'tiktok',accountId:'TT_A',scope:'video',postId:'p',remoteId:id,confirm:true};
+ await assert.rejects(call('',payload),err=>err.status===503);
+ migrate(db,'0009_analytics_platforms');migrate(db,'0011_analytics_tiktok_reconnect');
+ const setting=(k,v)=>db.prepare('INSERT OR REPLACE INTO settings VALUES(?,?)').run(k,typeof v==='string'?v:JSON.stringify(v));
+ setting('studio:tt-account:TT_A',{id:'TT_A',title:'Fixture',analyticsScope:true,expiresAt:now+3600});
+ const token={id:'TT_A',token:'fixture-token',exp:now+3600,analyticsScope:false};
+ const save=()=>db.prepare("INSERT INTO oauth VALUES('tiktok:TT_A',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(JSON.stringify(token));save();
+ db.prepare("INSERT INTO media(id,name,size,state,created,source) VALUES('m','m.mp4',100,'approved',?,'browser')").run(now);
+ db.prepare("INSERT INTO posts(id,media_id,platform,title,caption,privacy,due,state,remote_id,updated) VALUES('p','m','tiktok','Clip','','public',?,'published','receipt-1',?)").run(now,now);
+ setting('studio:tt-target:p','TT_A');setting('studio:remote:p',{publishId:'receipt-1',accountId:'TT_A',status:'PUBLISH_COMPLETE',state:'published'});
+ let calls=0,wrongOwner=false,wrongId=false,wrongVideo=false;
+ e.PF_FETCH=async(url,opts)=>{
+  calls++;const u=new URL(url);assert.equal(u.hostname,'open.tiktokapis.com');assert.equal(opts.redirect,'error');
+  if(u.pathname==='/v2/user/info/')return Response.json({error:{code:'ok'},data:{user:{open_id:wrongOwner?'OTHER':'TT_A'}}});
+  if(u.pathname==='/v2/post/publish/status/fetch/'){assert.equal(JSON.parse(opts.body).publish_id,'receipt-1');return new Response('{"error":{"code":"ok"},"data":{"status":"PUBLISH_COMPLETE","publicaly_available_post_id":['+(wrongId?'7361234567890123457':id)+']}}')}
+  if(u.pathname==='/v2/video/query/'){assert.deepEqual(JSON.parse(opts.body).filters.video_ids,[id]);return Response.json({error:{code:'ok'},data:{videos:[{id:wrongVideo?'other':id,view_count:0,like_count:5,share_count:2}]}})}
+  throw Error('unexpected path');
+ };
+ await assert.rejects(call('',payload),err=>err.status===409);
+ assert.equal(calls,0);token.analyticsScope=true;save();
+ const rows=(await call('/videos?platform=tiktok&accountId=TT_A')).rows;assert.equal(rows[0].post_id,'p');assert.equal(rows[0].receipt,undefined);
+ await assert.rejects(call('',{...payload,remoteId:'receipt-1'}),err=>err.status===400);assert.equal(calls,0);
+ const snap=await call('',payload);assert.equal(snap.remoteId,id);assert.equal(snap.data.metrics[0].value,'0');assert.equal(snap.data.metrics[2].value,null);assert.equal(snap.data.status,'partial');assert.equal(calls,3);
+ assert.equal((await call('',payload)).cached,true);assert.equal(calls,3);
+ assert.equal((await call('/history?platform=tiktok&accountId=TT_A')).rows.length,1);
+ assert.equal((await call('/detail?platform=tiktok&id='+snap.id)).id,snap.id);
+ token.token='rotated';save();await assert.rejects(call('/detail?platform=tiktok&id='+snap.id),err=>err.status===404);
+ await assert.rejects(call('',payload),err=>err.status===429);
+ const age=()=>db.prepare('UPDATE analytics_snapshots SET created=?').run(now-61);
+ age();wrongOwner=true;await assert.rejects(call('',payload),err=>err.status===409);assert.equal(calls,4);
+ age();wrongOwner=false;wrongId=true;await assert.rejects(call('',payload),err=>err.status===409);assert.equal(calls,6);
+ age();wrongId=false;wrongVideo=true;await assert.rejects(call('',payload),err=>err.status===409);assert.equal(calls,9);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM analytics_snapshots WHERE state='ready'").get().n,0);db.close();
+});
