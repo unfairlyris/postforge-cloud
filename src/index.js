@@ -1,4 +1,5 @@
 import {cleanupAnalytics} from './analytics.js';
+import {cleanupExternalReads} from './external-keys.js';
 import {localCancelGuard} from './schedule-policy.js';
 import {workflowRoute,workflowTick,workflowJobTick,workflowEventTick,expireApprovals} from './workflows.js';
 import {agentOwner,agentHeartbeat,ingestIdentity} from './worker-agents.js';
@@ -180,6 +181,7 @@ async function yt(e,p){const preupload=await setting(e,'studio:preupload:'+p.id)
 }
 async function tick(e){
  try{await cleanupAnalytics(e,{one,run,now})}catch{console.warn('Analytics cleanup failed')}
+ try{await cleanupExternalReads(e,{one,run,now})}catch{console.warn('External quota cleanup failed')}
  try{await expireApprovals(e,{one,run,now})}catch{console.warn('Approval expiry sweep failed')}
  if(await setting(e,'paused')!=='0'||!e.MEDIA)return;
  try{await workflowEventTick(e,{one,all,run,now,id,error})}catch{console.warn('Workflow event dispatch failed')}
@@ -251,4 +253,4 @@ async function handler(req,e){const u=new URL(req.url),p=u.pathname;const method
   if(p.startsWith('/api/'))throw error('Not found.',404);if(method!=='GET'&&method!=='HEAD')throw error('Method not allowed.',405);
   const res=await e.ASSETS.fetch(req);const h=new Headers(res.headers);h.set('cache-control','private,no-store');h.set('content-security-policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");h.set('x-content-type-options','nosniff');h.set('referrer-policy','no-referrer');return new Response(res.body,{status:res.status,headers:h});
 }
-export default {async fetch(req,e){try{return await handler(req,e);}catch(err){return json({error:err.status?err.message:'Internal error. Periksa Worker logs.'},err.status||500);}},async scheduled(event,e,ctx){ctx.waitUntil(tick(e));}};
+export default {async fetch(req,e){try{return await handler(req,e);}catch(err){const status=err.status||500,path=new URL(req.url).pathname,isExternal=['/api/v1/status','/api/v1/media','/api/v1/posts','/api/v1/drafts','/api/v1/schedule-requests'].includes(path),codes={400:'invalid_request',401:'unauthorized',403:'scope_or_origin_denied',404:'not_found',405:'method_denied',409:'conflict',413:'payload_too_large',415:'json_required',429:'quota_exhausted',503:'not_ready'};return json({error:err.status?err.message:'Internal error. Periksa Worker logs.',...(isExternal?{code:codes[status]||'internal_error'}:{})},status);}},async scheduled(event,e,ctx){ctx.waitUntil(tick(e));}};

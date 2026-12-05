@@ -47,12 +47,26 @@ export async function authorizeExternal(req,e,x,scope){
 export async function checkExternal(e,x,a){
  if(!usable(a.k,x.now())||!await x.one(e,'SELECT key FROM settings WHERE key=? AND value=?',a.key,a.raw))throw x.error('API access denied.',401);
 }
+export const readQuotaReady=async(e,x)=>!!await x.one(e,"SELECT name FROM sqlite_master WHERE type='table' AND name='external_read_quota'");
+export async function reserveExternalRead(e,x,a){
+ // Preserve old read contract until the owner applies 0014; explicitly report readiness.
+ if(!await readQuotaReady(e,x))return false;
+ const day=new Date(x.now()*1000).toISOString().slice(0,10),identity=validId(a.k.identity)?a.k.identity:a.k.digest;
+ const result=await x.run(e,"INSERT INTO external_read_quota(identity,day,n) SELECT ?,?,1 WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?) AND COALESCE((SELECT SUM(n) FROM external_read_quota WHERE day=?),0)<2000 AND COALESCE((SELECT n FROM external_read_quota WHERE identity=? AND day=?),0)<500 AND ((SELECT COUNT(*) FROM external_read_quota)<3000 OR EXISTS(SELECT 1 FROM external_read_quota WHERE identity=? AND day=?)) ON CONFLICT(identity,day) DO UPDATE SET n=n+1",identity,day,a.key,a.raw,day,identity,day,identity,day);
+ if(!result.meta?.changes){await checkExternal(e,x,a);throw x.error('External read quota or counter capacity exhausted.',429)}
+ return true;
+}
+export async function cleanupExternalReads(e,x){
+ if(!await readQuotaReady(e,x))return;
+ const cutoff=new Date((x.now()-7*86400)*1000).toISOString().slice(0,10);
+ await x.run(e,"DELETE FROM external_read_quota WHERE (identity,day) IN (SELECT identity,day FROM external_read_quota WHERE day<? ORDER BY day,identity LIMIT 100)",cutoff);
+}
 export async function externalRead(req,e,x){
  const u=new URL(req.url),scopes={'/api/v1/status':'status:read','/api/v1/media':'media:read','/api/v1/posts':'posts:read'};
  if(req.method!=='GET'||!Object.hasOwn(scopes,u.pathname))throw x.error('API access denied.',401);
  const a=await authorizeExternal(req,e,x,scopes[u.pathname]);
  const raw=u.searchParams.get('page')??'0';if(!/^(0|[1-9]\d{0,4})$/.test(raw)||Number(raw)>10000)throw x.error('Page invalid.');
- const page=Number(raw),limit=50;let result;
+ const page=Number(raw),limit=50;await reserveExternalRead(e,x,a);let result;
  if(u.pathname==='/api/v1/status')result={storage:!!e.MEDIA,paused:(await x.one(e,"SELECT value FROM settings WHERE key='paused'"))?.value!=='0'};
  else{
   // Preserve the legacy read contract for old keys; new keys omit provider identifiers and errors.

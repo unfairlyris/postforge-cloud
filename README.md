@@ -1,6 +1,6 @@
-# PostForge Cloud / 0.7.57
+# PostForge Cloud / 0.7.58
 
-Current checkpoint: 08A.2/B atomic external scratch drafts and owner-approved YouTube schedule requests; external writes disabled by default, migration 0013 not applied. 07C Instagram and live acceptance pending. R2 deferred.
+Current checkpoint: 08B.2 read quotas and schedule context. External writes off by default; migrations 0013–0014 not applied. 07C Instagram/live acceptance pending. R2 deferred.
 
 **Studio extension:** see [STUDIO-API.md](docs/STUDIO-API.md) for current capabilities, read-only API keys, worker heartbeat, YouTube statistics and known limitations. Automatic cleanup defaults OFF unless enabled by the owner. v0.3.0 adds bulk operations, draft-generating rules, drag-and-drop planner, optional AI Studio and YouTube Analytics, metadata backup/limited restore, dark theme, and an optional folder watcher. Legacy setup instructions below remain relevant.
 

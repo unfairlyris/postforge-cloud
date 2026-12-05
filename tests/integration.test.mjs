@@ -1587,6 +1587,7 @@ test('external write receipts: private scratch only, idempotent atomic quotas an
  db.prepare("INSERT INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated,made_for_kids) VALUES('p-ext','m-ext','youtube','Title','Caption','private',?,'draft',?,0)").run(now,now);
  db.prepare("INSERT INTO oauth VALUES('youtube','sealed')").run();db.prepare("INSERT INTO settings VALUES('studio:youtube-binding',?)").run(JSON.stringify({id:'UC_test'}));
  const p={postId:'p-ext',mediaId:'m-ext',title:'Title',caption:'Caption',privacy:'private',accountId:'legacy',channelId:'UC_test',updated:now,oldDue:now,due:now+3600,madeForKids:false};
+ const context=await(await call(e,'/api/v1/schedule-requests?postId=p-ext',{auth:null,headers:{authorization:'Bearer '+k.token}})).json();const {due,...expected}=p;assert.deepEqual(context.proposal,expected);
  const proposal=await(await request('schedule-requests',k.token,'schedule-key-1',p)).json();assert.ok(proposal.id,JSON.stringify(proposal));assert.equal(db.prepare("SELECT state FROM posts WHERE id='p-ext'").get().state,'draft');
  const inbox=await(await call(e,'/api/studio/external-requests')).json(),row=inbox.rows.find(r=>r.id===proposal.id);
  const review={id:row.id,digest:row.digest,action:'approve',rights:true,confirm:true};
@@ -1597,7 +1598,21 @@ test('external write receipts: private scratch only, idempotent atomic quotas an
  const scheduled=await(await ownerPost('/api/studio/external-requests',review)).json();assert.equal(scheduled.state,'scheduled',JSON.stringify(scheduled));assert.equal(db.prepare("SELECT due FROM posts WHERE id='p-ext'").get().due,p.due);
  assert.equal((await ownerPost('/api/studio/external-requests',review)).status,409);assert.deepEqual(await(await request('schedule-requests',k.token,'schedule-key-1',p)).json(),proposal);
  for(let i=0;i<18;i++)assert.equal((await request('drafts',k.token,'draft-more-'+i,draft)).status,200);
- assert.equal((await request('drafts',k.token,'draft-over-limit',draft)).status,409);
+ assert.equal((await request('drafts',k.token,'draft-over-limit',draft)).status,429);
  assert.equal(db.prepare('SELECT COUNT(*) n FROM external_requests').get().n,20);assert.throws(()=>db.exec('DELETE FROM external_requests'));
  assert.equal((await ownerPost('/api/studio',{kind:'key',action:'delete',id:k.id})).status,200);assert.equal((await request('drafts',k.token,'draft-key-1',draft)).status,401);db.close();
+});
+
+test('external read quota atomic UTC counters, key rotation and typed failures',async()=>{
+ const {e,db}=setup(),create=async data=>(await call(e,'/api/studio',{method:'POST',data:{kind:'key',action:'save',...data}})).json(),read=token=>call(e,'/api/v1/status',{auth:null,headers:{authorization:'Bearer '+token}});
+ const k=await create({});assert.equal((await read(k.token)).status,200);assert.equal((await(await call(e,'/api/studio')).json()).externalReadQuota,false);
+ db.exec(readFileSync(new URL('../migrations/0014_external_read_quota.sql',import.meta.url),'utf8'));
+ assert.equal((await(await call(e,'/api/studio')).json()).externalReadQuota,true);
+ const identity=JSON.parse(db.prepare('SELECT value FROM settings WHERE key=?').get('studio:key:'+k.id).value).identity,day=new Date().toISOString().slice(0,10);
+ db.prepare('INSERT INTO external_read_quota VALUES(?,?,499)').run(identity,day);
+ const pair=await Promise.all([read(k.token),read(k.token)]);assert.deepEqual(pair.map(r=>r.status).sort(),[200,429]);assert.equal((await pair.find(r=>r.status===429).json()).code,'quota_exhausted');
+ const rotated=await(await call(e,'/api/studio',{method:'POST',data:{kind:'key',action:'rotate',id:k.id,generation:1,confirm:true}})).json();assert.equal((await read(rotated.token)).status,429);
+ const other=await create({});db.prepare('INSERT INTO external_read_quota VALUES(?,?,500)').run('old-a',day);db.prepare('INSERT INTO external_read_quota VALUES(?,?,500)').run('old-b',day);db.prepare('INSERT INTO external_read_quota VALUES(?,?,499)').run('old-c',day);
+ assert.equal((await read(other.token)).status,200);const limited=await read(other.token);assert.equal(limited.status,429);assert.equal((await limited.json()).code,'quota_exhausted');assert.equal(db.prepare('SELECT SUM(n) n FROM external_read_quota').get().n,2000);
+ assert.equal((await(await call(e,'/api/v1/posts',{auth:null,headers:{authorization:'Bearer '+other.token}})).json()).code,'scope_or_origin_denied');db.close();
 });

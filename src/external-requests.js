@@ -1,4 +1,4 @@
-import {authorizeExternal,checkExternal} from './external-keys.js';
+import {authorizeExternal,checkExternal,reserveExternalRead} from './external-keys.js';
 import {accountExpr,localCancelGuard,scheduleGuard} from './schedule-policy.js';
 import {workspaceZone} from './timezone.js';
 // External clients create scratch work or propose a schedule; only owner review schedules.
@@ -36,7 +36,20 @@ async function prior(e,x,a,key,digest,kind){
  if(old.kind!==kind||old.digest!==digest)throw x.error('Idempotency key already used for different content.',409);
  await checkExternal(e,x,a);return receipt(old);
 }
+export async function externalScheduleContext(req,e,x,u){
+ if(!flags(e)||!await externalReady(e,x))throw x.error('External writes disabled or migration 0013 required.',503);
+ const a=await authorizeExternal(req,e,x,'schedule:request'),postId=u.searchParams.get('postId');
+ if(!valid(postId))throw x.error('Post ID invalid.');
+ await reserveExternalRead(e,x,a);
+ const row=await x.one(e,"SELECT id,media_id,title,caption,privacy,due,updated,made_for_kids,"+accountExpr('posts')+" AS accountId FROM posts WHERE id=? AND platform='youtube' AND state='draft' AND "+localCancelGuard+" AND NOT EXISTS(SELECT 1 FROM settings WHERE key IN ('studio:preupload:'||posts.id,'studio:meta-target:'||posts.id,'studio:tt-target:'||posts.id))",postId);
+ if(!row||!await x.one(e,'SELECT id FROM media WHERE id=? AND state=\'approved\' AND NOT EXISTS(SELECT 1 FROM settings WHERE key IN (\'studio:trash:\'||media.id,\'studio:deleting:\'||media.id))',row.media_id))throw x.error('Eligible draft not found.',404);
+ const account=await binding(e,x,row.accountId);
+ const p={postId:row.id,mediaId:row.media_id,title:row.title,caption:row.caption,privacy:row.privacy,accountId:row.accountId,channelId:account.id,updated:row.updated,oldDue:row.due,madeForKids:row.made_for_kids===1};
+ if(!await x.one(e,"SELECT id FROM posts WHERE "+postGuard,...postArgs(p)))throw x.error('Draft changed.',409);
+ await checkExternal(e,x,a);return {proposal:p,maxFutureDays:90,ownerApprovalRequired:true};
+}
 export async function externalWrite(req,e,x,u){
+ if(req.method==='GET'&&u.pathname==='/api/v1/schedule-requests')return externalScheduleContext(req,e,x,u);
  if(req.method!=='POST')throw x.error('Method denied.',405);
  if(!flags(e)||!await externalReady(e,x))throw x.error('External writes disabled or migration 0013 required.',503);
  const kind=u.pathname.endsWith('/drafts')?'draft':'schedule',a=await authorizeExternal(req,e,x,kind==='draft'?'drafts:write':'schedule:request');
@@ -59,7 +72,7 @@ export async function externalWrite(req,e,x,u){
  const insert=e.DB.prepare(q).bind(id,a.key.slice('studio:key:'.length),a.k.identity,key,digest,kind,kind==='draft'?'created':'pending',t,draftId,kind==='schedule'?JSON.stringify(p):null,a.key,a.raw,cap,t-86400,workspaceDay,a.k.identity,t-86400,keyDay,...args);
  const ops=[insert];if(snapshot)ops.push(e.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE changes()=1").bind('studio:cloud-draft:'+draftId,JSON.stringify(snapshot)));
  const result=await e.DB.batch(ops);
- if(!result[0].meta?.changes){const replay=await prior(e,x,a,key,digest,kind);if(replay)return replay;await checkExternal(e,x,a);throw x.error('Quota, capacity or target changed.',409)}
+ if(!result[0].meta?.changes){const replay=await prior(e,x,a,key,digest,kind);if(replay)return replay;await checkExternal(e,x,a);const counts=await x.one(e,'SELECT COUNT(*) n,COALESCE(SUM(CASE WHEN created>? THEN 1 ELSE 0 END),0) daily,COALESCE(SUM(CASE WHEN created>? AND key_identity=? THEN 1 ELSE 0 END),0) keyDaily FROM external_requests',t-86400,t-86400,a.k.identity);if(counts.n>=cap||counts.daily>=workspaceDay||counts.keyDaily>=keyDay)throw x.error('External write quota or receipt capacity exhausted.',429);throw x.error('Capacity or target changed.',409)}
  return receipt({id,kind,draft_id:draftId});
 }
 export async function externalOwner(req,e,x,u){
