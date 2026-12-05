@@ -162,6 +162,7 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
  await page.locator('[data-ext=ai-batch-cancel]').click();
  await page.getByText('clip.mp4 · cancelled',{exact:true}).waitFor();
  assert.equal(batches[0].items[0].state,'cancelled');assert.equal(aiCalls,1);
+ page.once('dialog',d=>d.accept());
  await page.locator('[data-ext=ai-batch-retire]').click();await page.locator('[data-ext=ai-batch-retire]').waitFor({state:'detached'});assert.equal(batches.length,0);assert.equal(aiCalls,1);
  await page.locator('.sidebar [data-go=jobs]').click();
  await page.locator('#jobfilters select[name=status]').selectOption('review');

@@ -79,3 +79,6 @@ At commit ac0d69b4c9321a4e0512124c76c86e2bb75d34d0: 35/35 Node tests, 9/9 Python
 
 
 0.7.54 SHA 850020299119feab1d19c0c8de8820fe24c98e37 all four CI green; Node 69, Python 17. 0.7.55 retirement tests require exact SHA CI.
+
+
+0.7.55 original SHA 0494e896e208dde847f5409455d56daf1babd87a: Node 69/69, Linux 17/17, Windows and Workers pass; Chromium retirement confirmation was auto-dismissed because test had no dialog accept handler. Added explicit accept, preserved actual retirement/detachment assertions. No app behavior change. Exact fix SHA CI pending.
