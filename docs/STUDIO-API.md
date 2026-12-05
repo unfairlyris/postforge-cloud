@@ -282,3 +282,7 @@ Owner-only GET /api/studio/backup/v2?category=media&cursor= (10 rows, keyset), S
 
 ### 0.7.63 — 09B compatibility hardening
 Legacy backup v1 still available for old clients, but provider IDs are null, media filenames reduced to basename, unknown sources mapped to other, metadata source/transcript and unapproved setting fields omitted. Legacy restore remains confirmed insert-only with duplicate ID rejection and atomic per-record category cap (200 ideas/100 templates); returns restored/skipped. Prefer v2 for checksummed preview and all-or-nothing selected restore. Legacy external post reads retain remote_id/error fields as null; no raw provider identifiers/errors in external reads. Owner save/worker heartbeat capacity enforced inside SQL, metadata write fenced against trash/deleting/deleted media. JSON responses add referrer/frame protection. User-authored content may itself contain sensitive text. No production penetration test or full security sign-off claimed.
+
+
+### 0.7.64 — 08F / 09C–D offline release gate
+Added browser mock acceptance for recovery preview/confirm, disabled webhook binding and rejection of an external schedule request; full ordered migration and 0008 upgrade integrity tests, receipt/outbox rollback and index plan checks for bounded offline workloads. Linux Python pinned to 3.11. See [RELEASE-GATES.md](RELEASE-GATES.md) for staging, rollback and unresolved live gates. Offline tests are not D1 or Worker performance measurements.

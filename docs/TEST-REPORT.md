@@ -106,3 +106,6 @@ At commit ac0d69b4c9321a4e0512124c76c86e2bb75d34d0: 35/35 Node tests, 9/9 Python
 
 
 - 0.7.62 SHA 5a64ae54aa6b7e5faeb1ceea2669d831f1169745: CI 4/4, 75 Node, 23 Python. 0.7.63 adds legacy export/restore/cap regression coverage.
+
+
+- 0.7.63 backend 76 Node, 23 Python; new 0.7.64 tests require exact SHA CI. Release gates document real staging and owner acceptance that cannot be inferred from mocks.

@@ -281,3 +281,6 @@ Source QA is advisory for loaded duration/transcript/review state; technical asp
 
 
 - 09B (0.7.63): close identified compatibility export privacy leak and concurrent record-limit bypass; legacy external fields redacted, metadata write fence, JSON response headers. Further independent security review and production validation remain open.
+
+
+- 0.7.64: 08F additional Chromium controls, 09C bounded SQLite workload/index-plan checks (not billing benchmark), 09D complete migration/upgrade regression, Python 3.11 matrix and release/staging/rollback gate runbook. 09E/F require real owner acceptance. See docs/RELEASE-GATES.md.
