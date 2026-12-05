@@ -1,4 +1,5 @@
 import {analyticsRoute} from './analytics.js';
+import {webhookRoute} from './webhooks.js';
 import {publicKey,keyMutation,externalRead,readQuotaReady} from './external-keys.js';
 import {externalOwner,externalReady} from './external-requests.js';
 import {aiRoute,aiConfigured} from './ai.js';
@@ -30,8 +31,9 @@ export async function studio(req,e,x){
  const u=new URL(req.url),p=u.pathname,method=req.method;
  if(p==='/api/studio'&&method==='GET'){
   const [ideas,templates,metadata,rules,workers,keys,prefs,yt,counts,mediaCounts,account,accounts,meta,tiktok]=await Promise.all([...['idea','template','metadata','rule','worker','key'].map(k=>list(e,x,k)),get(e,x,prefix+'prefs'),get(e,x,prefix+'youtube'),x.all(e,"SELECT platform,state,COUNT(*) AS total FROM posts GROUP BY platform,state"),x.all(e,"SELECT state,COUNT(*) AS total FROM media GROUP BY state"),x.channelBinding(e),x.accountList(e),metaSnapshot(e,x),tiktokSnapshot(e,x)]);
-  return {ideas,templates,metadata,rules,workers,keys:keys.map(k=>publicKey(k,x.now())),prefs:prefs||{cleanup:false,timezone:'Asia/Jakarta',dailyTarget:3},youtube:yt&&Number.isFinite(yt.at)&&yt.at>x.now()-30*86400&&accounts.find(a=>a.accountId==='legacy')?.connected?yt:null,account,accounts,meta,tiktok,counts,mediaCounts,storage:!!e.MEDIA,aiConfigured:aiConfigured(e),analyticsConfigured:e.ENABLE_YOUTUBE_ANALYTICS==='1',youtubeCaptionsConfigured:e.ENABLE_YOUTUBE_CAPTIONS==='1',externalWrites:e.ENABLE_EXTERNAL_WRITES==='1'&&await externalReady(e,x),externalReadQuota:await readQuotaReady(e,x),version:'0.7.59'};
+  return {ideas,templates,metadata,rules,workers,keys:keys.map(k=>publicKey(k,x.now())),prefs:prefs||{cleanup:false,timezone:'Asia/Jakarta',dailyTarget:3},youtube:yt&&Number.isFinite(yt.at)&&yt.at>x.now()-30*86400&&accounts.find(a=>a.accountId==='legacy')?.connected?yt:null,account,accounts,meta,tiktok,counts,mediaCounts,storage:!!e.MEDIA,aiConfigured:aiConfigured(e),analyticsConfigured:e.ENABLE_YOUTUBE_ANALYTICS==='1',youtubeCaptionsConfigured:e.ENABLE_YOUTUBE_CAPTIONS==='1',externalWrites:e.ENABLE_EXTERNAL_WRITES==='1'&&await externalReady(e,x),externalReadQuota:await readQuotaReady(e,x),version:'0.7.60'};
  }
+ if(p==='/api/studio/webhooks')return webhookRoute(req,e,x,u);
  if(p==='/api/studio/external-requests')return externalOwner(req,e,x,u);
  if(['/api/studio/schedule-policy','/api/studio/planner/missed','/api/studio/planner/import-preview'].includes(p))return schedulePolicy(req,e,x,u);
  if(p==='/api/studio/recurring'||p==='/api/studio/recurring/next')return recurringRoute(req,e,x,u);

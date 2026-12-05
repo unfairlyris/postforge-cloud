@@ -1616,3 +1616,30 @@ test('external read quota atomic UTC counters, key rotation and typed failures',
  assert.equal((await read(other.token)).status,200);const limited=await read(other.token);assert.equal(limited.status,429);assert.equal((await limited.json()).code,'quota_exhausted');assert.equal(db.prepare('SELECT SUM(n) n FROM external_read_quota').get().n,2000);
  assert.equal((await(await call(e,'/api/v1/posts',{auth:null,headers:{authorization:'Bearer '+other.token}})).json()).code,'scope_or_origin_denied');db.close();
 });
+
+test('webhook outbox signs minimal events, blocks arbitrary URL and never retries ambiguous delivery',async()=>{
+ const {e,db}=setup(),now=Math.floor(Date.now()/1000);e.ENABLE_EXTERNAL_WRITES='1';
+ for(const file of ['0013_external_requests.sql','0015_webhook_outbox.sql'])db.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
+ const path='/api/studio/webhooks',post=data=>call(e,path,{method:'POST',data});
+ assert.equal((await post({action:'create',destinationId:'trusted',events:['draft.created'],confirm:true})).status,503);
+ const {verifyWebhook}=await import('../src/webhooks.js');let mode='not_sent',calls=0,secret;
+ e.ENABLE_WEBHOOKS='1';e.WEBHOOK_DESTINATIONS='["trusted"]';e.WEBHOOK_EGRESS={fetch:async req=>{
+  calls++;assert.equal(req.url,'https://webhook-egress.invalid/v1/deliver');const v=await req.json();assert.equal(v.destinationId,'trusted');
+  const b=JSON.parse(v.body),h=v.headers;assert.equal(b.type,'draft.created');assert.equal(b.title,undefined);assert.equal(b.caption,undefined);
+  assert.equal(await verifyWebhook(secret,Number(h['x-postforge-timestamp']),b.deliveryId,v.body,h['x-postforge-signature'],now),true);
+  assert.equal(await verifyWebhook(secret,Number(h['x-postforge-timestamp']),b.deliveryId,v.body+' ',h['x-postforge-signature'],now),false);
+  if(mode==='unknown')throw Error('lost response');return js({deliveryId:b.deliveryId,state:mode,retryable:true});
+ }};
+ assert.equal((await post({action:'create',destinationId:'https://127.0.0.1/',events:['draft.created'],confirm:true})).status,400);
+ const s=await(await post({action:'create',destinationId:'trusted',events:['draft.created'],confirm:true})).json();secret=s.secret;assert.ok(secret);
+ const key=await(await call(e,'/api/studio',{method:'POST',data:{kind:'key',action:'save',scopes:['drafts:write'],confirm:true}})).json();
+ const draft={title:'private fixture',madeForKids:false};const create=id=>call(e,'/api/v1/drafts',{method:'POST',auth:null,headers:{authorization:'Bearer '+key.token,'idempotency-key':id},data:draft});
+ assert.equal((await create('fixture-001')).status,200);assert.equal((await create('fixture-001')).status,200);
+ const snap=await(await call(e,path)).json();assert.equal(snap.deliveries.length,1);assert.equal(snap.events[0].expected,1);assert.equal(snap.events[0].queued,1);assert.ok(!JSON.stringify(snap).includes(secret));assert.equal(calls,0);
+ const d=snap.deliveries[0].id;assert.equal((await(await post({action:'dispatch',id:d,confirm:true})).json()).state,'pending');assert.equal(calls,1);
+ assert.equal((await post({action:'dispatch',id:d,confirm:true})).status,409);
+ db.prepare('UPDATE webhook_deliveries SET next_try=0 WHERE id=?').run(d);mode='unknown';
+ assert.equal((await(await post({action:'dispatch',id:d,confirm:true})).json()).state,'unknown');assert.equal(calls,2);assert.equal((await post({action:'dispatch',id:d,confirm:true})).status,409);
+ assert.equal((await create('fixture-002')).status,200);assert.equal((await post({action:'revoke',id:s.id,revision:1,confirm:true})).status,200);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM webhook_deliveries WHERE state='cancelled'").get().n,1);assert.equal(calls,2);db.close();
+});

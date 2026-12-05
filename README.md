@@ -1,6 +1,6 @@
-# PostForge Cloud / 0.7.59
+# PostForge Cloud / 0.7.60
 
-Current checkpoint: 08C OpenAPI, Python CLI and n8n instructions; external writes remain default disabled; 07C Instagram/live acceptance pending. R2 deferred.
+Current checkpoint: 08D.1 bounded signed webhook outbox, manual trusted service-binding dispatch; verified egress and production acceptance remain pending. R2 deferred.
 
 **Studio extension:** see [STUDIO-API.md](docs/STUDIO-API.md) for current capabilities, read-only API keys, worker heartbeat, YouTube statistics and known limitations. Automatic cleanup defaults OFF unless enabled by the owner. v0.3.0 adds bulk operations, draft-generating rules, drag-and-drop planner, optional AI Studio and YouTube Analytics, metadata backup/limited restore, dark theme, and an optional folder watcher. Legacy setup instructions below remain relevant.
 
