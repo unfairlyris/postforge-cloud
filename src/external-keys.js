@@ -1,7 +1,8 @@
 // Separate owner key lifecycle and external bearer authorization. No provider calls.
 const prefix='studio:key:',cap=30;
 export const readScopes=['status:read','media:read','posts:read'];
-const allowed=new Set(readScopes);
+export const writeScopes=['drafts:write','schedule:request'];
+const allowed=new Set([...readScopes,...writeScopes]);
 const parse=v=>{try{return JSON.parse(v)}catch{return null}};
 const validId=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(v);
 const validScopes=v=>Array.isArray(v)&&v.length>0&&v.length<=allowed.size&&new Set(v).size===v.length&&v.every(s=>allowed.has(s));
@@ -24,9 +25,10 @@ export async function keyMutation(e,x,d){
  if(rotate&&(!d.id||!old||d.confirm!==true||d.generation!==generation(old)))throw x.error('Konfirmasi/revisi key wajib.',409);
  if(!rotate&&row)throw x.error('Buat key baru atau rotasi eksplisit.',409);
  const scopes=d.scopes===undefined?(rotate?scopeOf(old):['status:read']):d.scopes;
+ if(Array.isArray(scopes)&&scopes.some(s=>writeScopes.includes(s))&&(e.ENABLE_EXTERNAL_WRITES!=='1'||d.confirm!==true))throw x.error('Izin tulis memerlukan feature flag dan konfirmasi.',403);
  if(!validScopes(scopes)||rotate&&scopes.some(s=>!scopeOf(old).includes(s)))throw x.error('Scope invalid; rotasi tidak dapat menambah izin.');
  const days=d.days??30;if(!Number.isSafeInteger(days)||days<1||days>90)throw x.error('Masa berlaku 1–90 hari.');
- const token='pf_'+x.random(),t=x.now(),v={label:typeof d.label==='string'&&d.label.trim()?d.label.trim().slice(0,100):old?.label||'External client',digest:x.b64(await x.sha(token)),created:rotate?old.created:t,scopes,generation:rotate?generation(old)+1:1,expires:t+days*86400};
+ const token='pf_'+x.random(),t=x.now(),v={label:typeof d.label==='string'&&d.label.trim()?d.label.trim().slice(0,100):old?.label||'External client',digest:x.b64(await x.sha(token)),created:rotate?old.created:t,identity:rotate&&validId(old.identity)?old.identity:x.id(),scopes,generation:rotate?generation(old)+1:1,expires:t+days*86400};
  const out=rotate?await x.run(e,'UPDATE settings SET value=? WHERE key=? AND value=?',JSON.stringify(v),key,row.value):await x.run(e,"INSERT OR IGNORE INTO settings(key,value) SELECT ?,? WHERE (SELECT COUNT(*) FROM settings WHERE key LIKE 'studio:key:%')<?",key,JSON.stringify(v),cap);
  if(!out.meta?.changes)throw x.error('Key berubah atau kapasitas penuh.',409);
  try{await x.audit(e,rotate?'external_key_rotated':'external_key_created',id)}catch{}

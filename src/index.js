@@ -9,6 +9,7 @@ import {tiktokRoute,tiktokJob,tiktokMedia} from './tiktok.js';
 import {metaRoute,metaJob} from './meta.js';
 import {uploadStatus,remoteSchedule,retryPlan,providerError,LEAD_SECONDS} from './publishing.js';
 import {studio,heartbeat,external} from './studio.js';
+import {externalWrite} from './external-requests.js';
 import {draftRoute} from './drafts.js';
 const enc = new TextEncoder(), dec = new TextDecoder();
 const now = () => Math.floor(Date.now()/1000);
@@ -218,6 +219,7 @@ async function handler(req,e){const u=new URL(req.url),p=u.pathname;const method
   if(p==='/api/v1/agent/heartbeat'){origin(req,e);return json(await agentHeartbeat(req,e,sx));}
   if(p==='/api/v1/worker/heartbeat'&&method==='POST'){origin(req,e);if(!e.WORKER_TOKEN||e.WORKER_TOKEN.length<32||!await equal(req.headers.get('authorization'),'Bearer '+e.WORKER_TOKEN))throw error('Worker access denied.',401);return json(await heartbeat(req,e,sx));}
   if(['/api/v1/status','/api/v1/media','/api/v1/posts'].includes(p)){origin(req,e);return json(await external(req,e,sx));}
+  if(['/api/v1/drafts','/api/v1/schedule-requests'].includes(p)){origin(req,e);return json(await externalWrite(req,e,sx,u));}
   if(p==='/api/v1/worker/upload'&&method==='POST'){origin(req,e);if(!e.WORKER_TOKEN||e.WORKER_TOKEN.length<32||!await equal(req.headers.get('authorization'),'Bearer '+e.WORKER_TOKEN))throw error('Worker access denied.',401);return upload(req,e,'openshorts');}
   origin(req,e);
   if(p.startsWith('/api/tiktok-media/'))return tiktokMedia(req,e,sx,u);

@@ -85,3 +85,6 @@ At commit ac0d69b4c9321a4e0512124c76c86e2bb75d34d0: 35/35 Node tests, 9/9 Python
 
 
 0.7.55 fix SHA b970385a34d579050238aac1c4e4547bde5cc2d1 4/4 CI green. 0.7.56 adds scoped external key regression tests; exact SHA CI required.
+
+
+0.7.56 SHA 63d3ca676f9b369c12e2ee0040069a94dfec8298 all 4 checks green. 0.7.57 write receipt tests require exact SHA CI.

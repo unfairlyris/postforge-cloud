@@ -1567,3 +1567,37 @@ test('external keys isolate scopes, rotate atomically, expire and preserve legac
  const visible=await(await call(e,path)).json();assert.ok(!JSON.stringify(visible).includes(digest));assert.equal(visible.keys.find(k=>k.id==='legacy-test').legacy,true);
  assert.equal((await post({kind:'key',action:'delete',id:'legacy-test'})).status,200);assert.equal((await read('posts',legacyToken)).status,401);db.close();
 });
+
+test('external write receipts: private scratch only, idempotent atomic quotas and owner schedule approval',async()=>{
+ const {e,db}=setup(),now=Math.floor(Date.now()/1000),ownerPost=(path,data,auth=owner)=>call(e,path,{method:'POST',data,auth});
+ const createKey=data=>ownerPost('/api/studio',{kind:'key',action:'save',...data});
+ const request=(path,token,key,data)=>call(e,'/api/v1/'+path,{method:'POST',auth:null,headers:{authorization:'Bearer '+token,'idempotency-key':key},data});
+ assert.equal((await createKey({scopes:['drafts:write'],confirm:true})).status,403);
+ e.ENABLE_EXTERNAL_WRITES='1';const k=await(await createKey({scopes:['drafts:write','schedule:request'],confirm:true})).json();
+ const draft={title:'Private scratch',caption:'Caption',platform:'youtube',madeForKids:false};
+ assert.equal((await request('drafts',k.token,'draft-key-1',draft)).status,503);
+ db.exec(readFileSync(new URL('../migrations/0013_external_requests.sql',import.meta.url),'utf8'));
+ const first=await(await request('drafts',k.token,'draft-key-1',draft)).json();assert.ok(first.draftId,JSON.stringify(first));
+ const again=await(await request('drafts',k.token,'draft-key-1',draft)).json();assert.deepEqual(again,first);
+ assert.equal((await request('drafts',k.token,'draft-key-1',{...draft,title:'changed'})).status,409);
+ assert.equal((await request('drafts',k.token,'draft-key-2',{...draft,privacy:'public'})).status,400);
+ const v=JSON.parse(db.prepare('SELECT value FROM settings WHERE key=?').get('studio:cloud-draft:'+first.draftId).value);assert.equal(v.snapshot.privacy,'private');assert.equal(v.snapshot.mode,'draft');assert.equal(db.prepare('SELECT COUNT(*) n FROM posts').get().n,0);
+ const token=await(await createKey({scopes:['status:read']})).json();assert.equal((await request('drafts',token.token,'draft-key-3',draft)).status,403);
+ db.prepare("INSERT INTO media(id,name,size,state,created) VALUES('m-ext','clip.mp4',100,'approved',?)").run(now);
+ db.prepare("INSERT INTO posts(id,media_id,platform,title,caption,privacy,due,state,updated,made_for_kids) VALUES('p-ext','m-ext','youtube','Title','Caption','private',?,'draft',?,0)").run(now,now);
+ db.prepare("INSERT INTO oauth VALUES('youtube','sealed')").run();db.prepare("INSERT INTO settings VALUES('studio:youtube-binding',?)").run(JSON.stringify({id:'UC_test'}));
+ const p={postId:'p-ext',mediaId:'m-ext',title:'Title',caption:'Caption',privacy:'private',accountId:'legacy',channelId:'UC_test',updated:now,oldDue:now,due:now+3600,madeForKids:false};
+ const proposal=await(await request('schedule-requests',k.token,'schedule-key-1',p)).json();assert.ok(proposal.id,JSON.stringify(proposal));assert.equal(db.prepare("SELECT state FROM posts WHERE id='p-ext'").get().state,'draft');
+ const inbox=await(await call(e,'/api/studio/external-requests')).json(),row=inbox.rows.find(r=>r.id===proposal.id);
+ const review={id:row.id,digest:row.digest,action:'approve',rights:true,confirm:true};
+ assert.equal((await ownerPost('/api/studio/external-requests',review,null)).status,401);
+ assert.equal((await ownerPost('/api/studio/external-requests',{...review,rights:false})).status,409);
+ db.prepare("UPDATE posts SET title='changed' WHERE id='p-ext'").run();assert.equal((await ownerPost('/api/studio/external-requests',review)).status,409);
+ db.prepare("UPDATE posts SET title='Title' WHERE id='p-ext'").run();
+ const scheduled=await(await ownerPost('/api/studio/external-requests',review)).json();assert.equal(scheduled.state,'scheduled',JSON.stringify(scheduled));assert.equal(db.prepare("SELECT due FROM posts WHERE id='p-ext'").get().due,p.due);
+ assert.equal((await ownerPost('/api/studio/external-requests',review)).status,409);assert.deepEqual(await(await request('schedule-requests',k.token,'schedule-key-1',p)).json(),proposal);
+ for(let i=0;i<18;i++)assert.equal((await request('drafts',k.token,'draft-more-'+i,draft)).status,200);
+ assert.equal((await request('drafts',k.token,'draft-over-limit',draft)).status,409);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM external_requests').get().n,20);assert.throws(()=>db.exec('DELETE FROM external_requests'));
+ assert.equal((await ownerPost('/api/studio',{kind:'key',action:'delete',id:k.id})).status,200);assert.equal((await request('drafts',k.token,'draft-key-1',draft)).status,401);db.close();
+});
