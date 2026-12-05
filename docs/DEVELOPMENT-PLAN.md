@@ -266,3 +266,6 @@ Source QA is advisory for loaded duration/transcript/review state; technical asp
 
 
 08B.2 (0.7.58): GET /api/v1/schedule-requests?postId= returns exact eligible local YouTube draft proposal fields for authorized schedule:request clients; client supplies future due, no provider call. 0014 atomic UTC-day read counters (500/key, 2000/workspace, cap 3000 rows); identity preserved on rotation, 7-day bounded cleanup before storage/pause gate; old read behavior explicitly remains until migration applied. Writes report 429 quota/receipt cap, 409 target conflict; external routes add stable redacted error code, preserve error text. UI displays read quota readiness. No production migration or external call.
+
+
+08C (0.7.59): docs/openapi-v1.json OpenAPI 3.1 for exact five external routes, scopes, idempotency, limits and errors; connectors/postforge-api.py dependency-free Python CLI with HTTPS-only origin, no redirects/auto retries, explicit key, token from environment/hidden prompt, bounded request/response and redacted errors. docs/EXTERNAL-CLIENTS.md documents manual n8n HTTP Request node configuration (no credentials or provisioned middleware). Contract + mocked Python tests, Linux/Windows test discovery extended; npm syntax check includes external modules. No production migration, network calls, storage or billing changes.

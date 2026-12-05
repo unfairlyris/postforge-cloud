@@ -91,3 +91,6 @@ At commit ac0d69b4c9321a4e0512124c76c86e2bb75d34d0: 35/35 Node tests, 9/9 Python
 
 
 0.7.57 SHA 2df26ccd652ac5e6732609bbc58d44dce3b7e412 all 4 checks green; 71 Node, 17 Python. 0.7.58 adds read quota and schedule context tests; exact SHA CI required.
+
+
+0.7.59 adds OpenAPI contract and stdlib CLI mock tests; exact SHA CI required. UI unchanged, studio-74 retained.
