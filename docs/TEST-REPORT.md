@@ -97,3 +97,6 @@ At commit ac0d69b4c9321a4e0512124c76c86e2bb75d34d0: 35/35 Node tests, 9/9 Python
 
 
 0.7.59 exact SHA ac7932db17eb1e1a4be798727c4258165a6fe22c 4/4 CI green, 73 Node, 20 Python. 0.7.60 outbox/signing mock tests require exact SHA CI.
+
+
+0.7.61 MCP mock and stdio subprocess tests require exact SHA CI. UI unchanged (studio-75).
