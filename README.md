@@ -1,6 +1,6 @@
-# PostForge Cloud / 0.7.62
+# PostForge Cloud / 0.7.63
 
-Current checkpoint: 09A bounded recovery manifests, preview and atomic safe-subset restore; production recovery drill, 07C Instagram Insights and 08D trusted egress remain gated. R2 deferred.
+Current checkpoint: 09B legacy export redaction and atomic record limits; staging, production acceptance, Instagram Insights and trusted webhook egress remain gated. R2 deferred.
 
 **Studio extension:** see [STUDIO-API.md](docs/STUDIO-API.md) for current capabilities, read-only API keys, worker heartbeat, YouTube statistics and known limitations. Automatic cleanup defaults OFF unless enabled by the owner. v0.3.0 adds bulk operations, draft-generating rules, drag-and-drop planner, optional AI Studio and YouTube Analytics, metadata backup/limited restore, dark theme, and an optional folder watcher. Legacy setup instructions below remain relevant.
 

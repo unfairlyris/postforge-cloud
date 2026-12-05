@@ -54,17 +54,18 @@ export async function runRules(e,x,ruleId=null,automatic=false){
 }
 export async function backup(e,x,page){
  const limit=100;const offset=page*limit;
- return {format:'postforge-workspace-v1',page,limit,created:x.now(),posts:await x.all(e,"SELECT id,media_id,platform,title,caption,privacy,due,state,remote_id,updated,made_for_kids FROM posts ORDER BY id LIMIT ? OFFSET ?",limit,offset),media:await x.all(e,"SELECT id,name,size,state,created,source FROM media ORDER BY id LIMIT ? OFFSET ?",limit,offset),records:(await x.all(e,"SELECT key,value FROM settings WHERE key LIKE 'studio:idea:%' OR key LIKE 'studio:template:%' OR key LIKE 'studio:metadata:%' OR key LIKE 'studio:rule:%' ORDER BY key LIMIT ? OFFSET ?",limit,offset)).map(r=>({key:r.key,value:JSON.parse(r.value)}))};
+ return {format:'postforge-workspace-v1',page,limit,created:x.now(),posts:await x.all(e,"SELECT id,media_id,platform,title,caption,privacy,due,state,NULL AS remote_id,updated,made_for_kids FROM posts ORDER BY id LIMIT ? OFFSET ?",limit,offset),media:await x.all(e,"SELECT id,name,size,state,created,source FROM media ORDER BY id LIMIT ? OFFSET ?",limit,offset).then(rows=>rows.map(m=>({...m,name:m.name.split(/[\\/]/).pop(),source:['browser','openshorts','worker'].includes(m.source)?m.source:'other'}))),records:(await x.all(e,"SELECT key,CASE WHEN length(value)<=262144 THEN value ELSE NULL END AS value FROM settings WHERE key LIKE 'studio:idea:%' OR key LIKE 'studio:template:%' OR key LIKE 'studio:metadata:%' OR key LIKE 'studio:rule:%' ORDER BY key LIMIT ? OFFSET ?",limit,offset)).map(r=>{let v;try{v=JSON.parse(r.value)}catch{}if(!v||typeof v!=='object'||Array.isArray(v))return {key:r.key,omitted:'invalid_or_oversized_source'};const kind=r.key.split(':')[1],keys={idea:['title','notes','updated'],template:['title','caption','updated'],metadata:['tags','score','duration','updated'],rule:['title','tag','minScore','enabled','platform','caption','updated','convertedTo']}[kind];return {key:r.key,value:Object.fromEntries(keys.filter(k=>Object.hasOwn(v,k)&&(v[k]===null||['string','number','boolean'].includes(typeof v[k]))).map(k=>[k,v[k]]))}})};
 }
 export async function restore(req,e,x){
  const d=await x.body(req);if(d.confirm!==true||d.format!=='postforge-workspace-v1'||!Array.isArray(d.records)||d.records.length>25)throw x.error('Restore maksimal 25 ide/template per request.');
- const stmts=[];
+ const stmts=[],ids=new Set();
  for(const r of d.records){
   if(!r||typeof r.key!=='string'||!/^studio:(idea|template):[a-zA-Z0-9_-]{1,80}$/.test(r.key)||!r.value||typeof r.value!=='object')throw x.error('Hanya ide dan template dapat dipulihkan.');
+  if(ids.has(r.key))throw x.error('ID duplikat.');ids.add(r.key);
   const title=cleanText(r.value.title,100);if(!title)throw x.error('Judul wajib.');
   const isIdea=r.key.startsWith('studio:idea:'),v=isIdea?{title,notes:cleanText(r.value.notes,4000),updated:x.now()}:{title,caption:cleanText(r.value.caption,4500),updated:x.now()};
-  if(!isIdea&&!v.caption)throw x.error('Caption wajib.');stmts.push(e.DB.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)").bind(r.key,JSON.stringify(v)));
+  if(!isIdea&&!v.caption)throw x.error('Caption wajib.');stmts.push(e.DB.prepare("INSERT OR IGNORE INTO settings(key,value) SELECT ?,? WHERE (SELECT COUNT(*) FROM settings WHERE key LIKE ?)<?").bind(r.key,JSON.stringify(v),isIdea?'studio:idea:%':'studio:template:%',isIdea?200:100));
  }
  const restored=stmts.length?(await e.DB.batch(stmts)).reduce((n,r)=>n+(r.meta?.changes||0),0):0;
- await x.audit(e,'restore_records',String(restored));return {restored};
+ try{await x.audit(e,'restore_records',String(restored))}catch{}return {restored,skipped:d.records.length-restored};
 }

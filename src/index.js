@@ -15,7 +15,7 @@ import {draftRoute} from './drafts.js';
 const enc = new TextEncoder(), dec = new TextDecoder();
 const now = () => Math.floor(Date.now()/1000);
 const id = () => crypto.randomUUID();
-const json = (data,status=200) => new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json','cache-control':'no-store','x-content-type-options':'nosniff'}});
+const json = (data,status=200) => new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json','cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','x-frame-options':'DENY'}});
 const error = (message,status=400) => Object.assign(new Error(message),{status});
 const b64 = x => btoa(String.fromCharCode(...new Uint8Array(x))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 const un64 = x => Uint8Array.from(atob(x.replace(/-/g,'+').replace(/_/g,'/').padEnd(Math.ceil(x.length/4)*4,'=')), c=>c.charCodeAt(0));

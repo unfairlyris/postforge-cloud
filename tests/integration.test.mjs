@@ -1663,3 +1663,24 @@ test('v2 recovery manifest: keyset, redaction, checksum, preview, atomic safe re
  const rr=await post(a,input);assert.equal(rr.status,200);assert.equal((await rr.json()).restored,2);assert.equal((await post(a,input)).status,409);
  assert.equal((await post(p,{manifest:await read('posts')})).status,400);assert.equal(db.prepare("SELECT state FROM posts WHERE id='p1'").get().state,'cancelled');assert.equal(db.prepare("SELECT state FROM media WHERE id='m1'").get().state,'uploading');
 });
+
+test('legacy backup is redacted and legacy restore cannot bypass caps',async()=>{
+ const {e,db}=setup(),put=db.prepare('INSERT INTO settings(key,value) VALUES(?,?)');
+ put.run('studio:metadata:m1',JSON.stringify({tags:'okay',source:'PRIVATE_SENTINEL',transcript:'PRIVATE_SENTINEL',token:'PRIVATE_SENTINEL'}));
+ put.run('studio:rule:r1',JSON.stringify({title:'Rule',convertedTo:'wf1',secret:'PRIVATE_SENTINEL'}));
+ db.prepare('INSERT INTO media(id,name,size,state,created) VALUES(?,?,?,?,?)').run('m1','C:\\PRIVATE_SENTINEL\\clip.mp4',20,'approved',1);
+ db.prepare('INSERT INTO posts(id,media_id,platform,title,caption,privacy,due,state,remote_id,error,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run('p1','m1','youtube','Clip','','private',1,'published','PRIVATE_SENTINEL','PRIVATE_SENTINEL',1);
+ const b=await call(e,'/api/studio/backup');assert.equal(b.status,200);assert.ok(!JSON.stringify(await b.json()).includes('PRIVATE_SENTINEL'));assert.equal(b.headers.get('referrer-policy'),'no-referrer');
+ const tok='pf_'+base64(crypto.getRandomValues(new Uint8Array(32)));put.run('studio:key:old',JSON.stringify({label:'Legacy',created:1,digest:base64(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(tok)))}));
+ const read=await call(e,'/api/v1/posts',{auth:null,headers:{authorization:'Bearer '+tok}});assert.equal(read.status,200);const items=(await read.json()).items;assert.equal(items[0].remote_id,null);assert.equal(items[0].error,null);
+ for(let i=0;i<199;i++)put.run('studio:idea:i'+i,JSON.stringify({title:'Idea',notes:''}));
+ const restore=records=>call(e,'/api/studio/restore',{method:'POST',data:{format:'postforge-workspace-v1',confirm:true,records}});
+ const rec=id=>({key:'studio:idea:'+id,value:{title:'New',notes:''}});
+ assert.equal((await restore([rec('same'),rec('same')])).status,400);
+ const rr=await restore([rec('a'),rec('b')]);assert.equal(rr.status,200);assert.deepEqual(await rr.json(),{restored:1,skipped:1});
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM settings WHERE key LIKE 'studio:idea:%'").get().n,200);
+ assert.equal((await call(e,'/api/studio',{method:'POST',data:{kind:'idea',action:'save',id:'extra',title:'Extra'}})).status,409);
+ assert.equal((await call(e,'/api/studio',{method:'POST',data:{kind:'idea',action:'save',id:'i0',title:'Updated'}})).status,200);
+ put.run('studio:trash:m1',JSON.stringify({previous:'approved',at:1}));
+ assert.equal((await call(e,'/api/studio',{method:'POST',data:{kind:'metadata',action:'save',id:'m1',tags:'changed'}})).status,409);
+});

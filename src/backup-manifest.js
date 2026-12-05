@@ -21,7 +21,7 @@ const categories={
  ideas:prefix('idea',fields(['title','notes','updated'])),
  templates:prefix('template',fields(['title','caption','updated'])),
  metadata:prefix('metadata',fields(['tags','score','duration','updated'])),
- rules:prefix('rule',fields(['name','enabled','platform','caption','tag','minScore','created','updated'])),
+ rules:prefix('rule',fields(['title','enabled','platform','caption','tag','minScore','created','updated','convertedTo'])),
  collections:prefix('collection',fields(['name','parentId','depth'])),
  memberships:prefix('media-collection',v=>arr(v,20,k=>valid(k)?k:null).filter(Boolean)),
  presets:prefix('preset',v=>({...pick(v,['kind','name','favorite','category','hashtags','privacy','accountId','title','caption']),platforms:platformList(v?.platforms),overrides:overrides(v?.overrides,['title','caption'])})),

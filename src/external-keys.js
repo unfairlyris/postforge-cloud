@@ -69,8 +69,8 @@ export async function externalRead(req,e,x){
  const page=Number(raw),limit=50;await reserveExternalRead(e,x,a);let result;
  if(u.pathname==='/api/v1/status')result={storage:!!e.MEDIA,paused:(await x.one(e,"SELECT value FROM settings WHERE key='paused'"))?.value!=='0'};
  else{
-  // Preserve the legacy read contract for old keys; new keys omit provider identifiers and errors.
-  const columns=u.pathname==='/api/v1/media'?'id,name,size,state,created':'id,media_id,platform,title,privacy,due,state'+(a.k.scopes===undefined?',remote_id,error':'');
+  // Preserve legacy fields as null; do not expose provider identifiers or raw error text.
+  const columns=u.pathname==='/api/v1/media'?'id,name,size,state,created':'id,media_id,platform,title,privacy,due,state'+(a.k.scopes===undefined?',NULL AS remote_id,NULL AS error':'');
   const table=u.pathname==='/api/v1/media'?'media':'posts',order=table==='media'?'created':'updated';
   const rows=await x.all(e,'SELECT '+columns+' FROM '+table+' ORDER BY '+order+' DESC,id LIMIT 51 OFFSET ?',page*limit);
   result={page,limit,hasMore:rows.length>limit,items:rows.slice(0,limit)};

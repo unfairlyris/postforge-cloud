@@ -278,3 +278,6 @@ Source QA is advisory for loaded duration/transcript/review state; technical asp
 
 
 - 09A (0.7.62): manifest v2 keyset pages/checksum, explicit allowlisted evidence, owner preview and atomic ideas/templates restore. Excludes binary and credential values; no job replay. Global consistency window and production recovery remain explicit limits.
+
+
+- 09B (0.7.63): close identified compatibility export privacy leak and concurrent record-limit bypass; legacy external fields redacted, metadata write fence, JSON response headers. Further independent security review and production validation remain open.

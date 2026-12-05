@@ -103,3 +103,6 @@ At commit ac0d69b4c9321a4e0512124c76c86e2bb75d34d0: 35/35 Node tests, 9/9 Python
 
 
 - 0.7.61: GitHub CI run 47467677722, all 4 checks success. 0.7.62 adds recovery manifest integration test; see current CI rather than assuming deployed production readiness.
+
+
+- 0.7.62 SHA 5a64ae54aa6b7e5faeb1ceea2669d831f1169745: CI 4/4, 75 Node, 23 Python. 0.7.63 adds legacy export/restore/cap regression coverage.

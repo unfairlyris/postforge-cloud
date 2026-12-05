@@ -358,7 +358,7 @@
     },
     "/api/v1/posts": {
       "get": {
-        "summary": "Read bounded post metadata; legacy keys may also receive remote_id/error",
+        "summary": "Read bounded post metadata; legacy keys retain remote_id/error fields as null",
         "security": [
           {
             "pfBearer": []
