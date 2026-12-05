@@ -275,3 +275,6 @@ Source QA is advisory for loaded duration/transcript/review state; technical asp
 
 
 08E (0.7.61): optional local Python stdio adapter protocol 2025-11-25, exact initialize/tools schema/call/ping; no remote listener or arbitrary tool. Read-only by default and explicit local scopes; remote pf_ authorization still enforced. Optional writes require operator-configured private permit directory, exact owner-prepared payload and stable idempotency key/short expiry; no model-supplied payload, no auto retry/direct publication. Schedule proposals still require workspace owner approval. Tests mock client and actual subprocess handshake/list; modern 2026-07-28 protocol and external host acceptance not claimed. See docs/MCP.md. No production change or new service.
+
+
+- 09A (0.7.62): manifest v2 keyset pages/checksum, explicit allowlisted evidence, owner preview and atomic ideas/templates restore. Excludes binary and credential values; no job replay. Global consistency window and production recovery remain explicit limits.

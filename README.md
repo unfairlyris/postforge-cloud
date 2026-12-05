@@ -1,6 +1,6 @@
-# PostForge Cloud / 0.7.61
+# PostForge Cloud / 0.7.62
 
-Current checkpoint: 08E local legacy-protocol MCP adapter, owner permit gated writes; 08D trusted egress and production acceptance pending. R2 deferred.
+Current checkpoint: 09A bounded recovery manifests, preview and atomic safe-subset restore; production recovery drill, 07C Instagram Insights and 08D trusted egress remain gated. R2 deferred.
 
 **Studio extension:** see [STUDIO-API.md](docs/STUDIO-API.md) for current capabilities, read-only API keys, worker heartbeat, YouTube statistics and known limitations. Automatic cleanup defaults OFF unless enabled by the owner. v0.3.0 adds bulk operations, draft-generating rules, drag-and-drop planner, optional AI Studio and YouTube Analytics, metadata backup/limited restore, dark theme, and an optional folder watcher. Legacy setup instructions below remain relevant.
 

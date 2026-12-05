@@ -15,6 +15,7 @@ import {metaSnapshot} from './meta.js';
 import {publishingRoute} from './publishing.js';
 import {centerRoute} from './center.js';
 import {bulk,runRules,backup,restore} from './operations.js';
+import {backupManifest,restoreManifest} from './backup-manifest.js';
 // Owner-only workspace extensions. Small bounded records use the existing settings table.
 const kinds={idea:200,template:100,metadata:metadataLimit,rule:50,worker:30,key:30};
 const safe=(v,n=200)=>typeof v==='string'?v.trim().slice(0,n):'';
@@ -31,7 +32,7 @@ export async function studio(req,e,x){
  const u=new URL(req.url),p=u.pathname,method=req.method;
  if(p==='/api/studio'&&method==='GET'){
   const [ideas,templates,metadata,rules,workers,keys,prefs,yt,counts,mediaCounts,account,accounts,meta,tiktok]=await Promise.all([...['idea','template','metadata','rule','worker','key'].map(k=>list(e,x,k)),get(e,x,prefix+'prefs'),get(e,x,prefix+'youtube'),x.all(e,"SELECT platform,state,COUNT(*) AS total FROM posts GROUP BY platform,state"),x.all(e,"SELECT state,COUNT(*) AS total FROM media GROUP BY state"),x.channelBinding(e),x.accountList(e),metaSnapshot(e,x),tiktokSnapshot(e,x)]);
-  return {ideas,templates,metadata,rules,workers,keys:keys.map(k=>publicKey(k,x.now())),prefs:prefs||{cleanup:false,timezone:'Asia/Jakarta',dailyTarget:3},youtube:yt&&Number.isFinite(yt.at)&&yt.at>x.now()-30*86400&&accounts.find(a=>a.accountId==='legacy')?.connected?yt:null,account,accounts,meta,tiktok,counts,mediaCounts,storage:!!e.MEDIA,aiConfigured:aiConfigured(e),analyticsConfigured:e.ENABLE_YOUTUBE_ANALYTICS==='1',youtubeCaptionsConfigured:e.ENABLE_YOUTUBE_CAPTIONS==='1',externalWrites:e.ENABLE_EXTERNAL_WRITES==='1'&&await externalReady(e,x),externalReadQuota:await readQuotaReady(e,x),version:'0.7.61'};
+  return {ideas,templates,metadata,rules,workers,keys:keys.map(k=>publicKey(k,x.now())),prefs:prefs||{cleanup:false,timezone:'Asia/Jakarta',dailyTarget:3},youtube:yt&&Number.isFinite(yt.at)&&yt.at>x.now()-30*86400&&accounts.find(a=>a.accountId==='legacy')?.connected?yt:null,account,accounts,meta,tiktok,counts,mediaCounts,storage:!!e.MEDIA,aiConfigured:aiConfigured(e),analyticsConfigured:e.ENABLE_YOUTUBE_ANALYTICS==='1',youtubeCaptionsConfigured:e.ENABLE_YOUTUBE_CAPTIONS==='1',externalWrites:e.ENABLE_EXTERNAL_WRITES==='1'&&await externalReady(e,x),externalReadQuota:await readQuotaReady(e,x),version:'0.7.62'};
  }
  if(p==='/api/studio/webhooks')return webhookRoute(req,e,x,u);
  if(p==='/api/studio/external-requests')return externalOwner(req,e,x,u);
@@ -49,6 +50,9 @@ export async function studio(req,e,x){
  if(p==='/api/studio/analytics'||p.startsWith('/api/studio/analytics/')||p==='/api/studio/youtube')return analyticsRoute(req,e,x,u);
  if(p==='/api/studio/bulk'&&method==='POST')return bulk(req,e,x);
  if(p==='/api/studio/rules/run'&&method==='POST'){const d=await x.body(req);if(d.confirm!==true||!keyOK(d.id))throw x.error('Konfirmasi rule wajib.');return runRules(e,x,d.id);}
+ if(p==='/api/studio/backup/v2'&&method==='GET')return backupManifest(e,x,u);
+ if(p==='/api/studio/restore/preview'&&method==='POST')return restoreManifest(req,e,x);
+ if(p==='/api/studio/restore/v2'&&method==='POST')return restoreManifest(req,e,x,true);
  if(p==='/api/studio/backup'&&method==='GET')return backup(e,x,Math.max(0,Math.min(10000,parseInt(u.searchParams.get('page')||'0',10)||0)));
  if(p==='/api/studio/restore'&&method==='POST')return restore(req,e,x);
  if(p==='/api/studio/history'&&method==='GET'){

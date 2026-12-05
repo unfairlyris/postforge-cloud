@@ -1643,3 +1643,23 @@ test('webhook outbox signs minimal events, blocks arbitrary URL and never retrie
  assert.equal((await create('fixture-002')).status,200);assert.equal((await post({action:'revoke',id:s.id,revision:1,confirm:true})).status,200);
  assert.equal(db.prepare("SELECT COUNT(*) n FROM webhook_deliveries WHERE state='cancelled'").get().n,1);assert.equal(calls,2);db.close();
 });
+
+test('v2 recovery manifest: keyset, redaction, checksum, preview, atomic safe restore and no replay',async()=>{
+ const {e,db}=setup();const b='/api/studio/backup/v2?category=',p='/api/studio/restore/preview',a='/api/studio/restore/v2';
+ const put=db.prepare('INSERT INTO settings(key,value) VALUES(?,?)');for(let i=0;i<12;i++)put.run('studio:idea:i'+String(i).padStart(2,'0'),JSON.stringify({title:'Idea '+i,notes:'notes',updated:1,token:'MUST_NOT_EXPORT'}));
+ put.run('studio:metadata:m1',JSON.stringify({tags:'tag',source:'https://example.com/MUST_NOT_EXPORT',transcript:'MUST_NOT_EXPORT',score:1}));put.run('studio:upload:m1',JSON.stringify({url:'MUST_NOT_EXPORT'}));put.run('studio:asset:m1',JSON.stringify({width:100,cover:{type:'image/png',base64:'MUST_NOT_EXPORT'},subtitle:{format:'srt',content:'MUST_NOT_EXPORT'}}));
+ db.prepare('INSERT INTO media(id,name,size,state,created,source_ref) VALUES(?,?,?,?,?,?)').run('m1','C:\\MUST_NOT_EXPORT\\clip.mp4',20,'uploading',1,'MUST_NOT_EXPORT');
+ db.prepare('INSERT INTO posts(id,media_id,platform,title,caption,privacy,due,state,session,updated) VALUES(?,?,?,?,?,?,?,?,?,?)').run('p1','m1','youtube','Clip','','private',1,'cancelled','MUST_NOT_EXPORT',1);
+ const read=async c=>{const r=await call(e,b+c);assert.equal(r.status,200);return r.json()};
+ assert.equal((await call(e,b+'ideas',{auth:null})).status,401);assert.equal((await call(e,b+'__proto__')).status,400);
+ const first=await read('ideas');assert.equal(first.rows.length,10);assert.ok(first.nextCursor);assert.equal((await read('ideas&cursor='+encodeURIComponent(first.nextCursor))).rows.length,2);
+ for(const c of ['ideas','metadata','media','posts','sidecars'])assert.ok(!JSON.stringify(await read(c)).includes('MUST_NOT_EXPORT'));
+ assert.equal((await read('media')).rows[0].value.incompleteTransfer,1);assert.equal((await read('posts')).rows[0].value.remoteEvidence,1);assert.equal((await read('workflowJobs')).available,false);
+ const post=(path,data)=>call(e,path,{method:'POST',data});
+ const changed=structuredClone(first);changed.rows[0].value.title='tampered';assert.equal((await post(p,{manifest:changed})).status,400);
+ const v=await (await post(p,{manifest:first})).json();assert.equal(v.rows[0].status,'conflict');assert.equal(db.prepare("SELECT COUNT(*) n FROM settings WHERE key LIKE 'studio:idea:%'").get().n,12);
+ db.exec("DELETE FROM settings WHERE key LIKE 'studio:idea:%'");const pv=await(await post(p,{manifest:first})).json();assert.equal(pv.rows[0].status,'new');assert.equal(db.prepare("SELECT COUNT(*) n FROM settings WHERE key LIKE 'studio:idea:%'").get().n,0);
+ const input={manifest:first,previewDigest:pv.previewDigest,ids:[first.rows[0].id,first.rows[1].id],confirm:true};
+ const rr=await post(a,input);assert.equal(rr.status,200);assert.equal((await rr.json()).restored,2);assert.equal((await post(a,input)).status,409);
+ assert.equal((await post(p,{manifest:await read('posts')})).status,400);assert.equal(db.prepare("SELECT state FROM posts WHERE id='p1'").get().state,'cancelled');assert.equal(db.prepare("SELECT state FROM media WHERE id='m1'").get().state,'uploading');
+});

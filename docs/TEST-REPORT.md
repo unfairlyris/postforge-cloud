@@ -100,3 +100,6 @@ At commit ac0d69b4c9321a4e0512124c76c86e2bb75d34d0: 35/35 Node tests, 9/9 Python
 
 
 0.7.61 MCP mock and stdio subprocess tests require exact SHA CI. UI unchanged (studio-75).
+
+
+- 0.7.61: GitHub CI run 47467677722, all 4 checks success. 0.7.62 adds recovery manifest integration test; see current CI rather than assuming deployed production readiness.
