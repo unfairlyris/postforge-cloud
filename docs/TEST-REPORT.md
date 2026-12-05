@@ -82,3 +82,6 @@ At commit ac0d69b4c9321a4e0512124c76c86e2bb75d34d0: 35/35 Node tests, 9/9 Python
 
 
 0.7.55 original SHA 0494e896e208dde847f5409455d56daf1babd87a: Node 69/69, Linux 17/17, Windows and Workers pass; Chromium retirement confirmation was auto-dismissed because test had no dialog accept handler. Added explicit accept, preserved actual retirement/detachment assertions. No app behavior change. Exact fix SHA CI pending.
+
+
+0.7.55 fix SHA b970385a34d579050238aac1c4e4547bde5cc2d1 4/4 CI green. 0.7.56 adds scoped external key regression tests; exact SHA CI required.

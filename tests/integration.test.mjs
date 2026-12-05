@@ -53,7 +53,7 @@ test('studio records, machine key read scope and heartbeat authentication',async
  assert.equal((await call(e,'/api/studio',{method:'POST',auth:null,data})).status,401);
  assert.equal((await call(e,'/api/studio',{method:'POST',data})).status,200);
  let v=await (await call(e,'/api/studio')).json();assert.equal(v.ideas[0].title,'Clip idea');
- const k=await (await call(e,'/api/studio',{method:'POST',data:{kind:'key',action:'save',label:'Test'}})).json();assert.match(k.token,/^pf_/);
+ const k=await (await call(e,'/api/studio',{method:'POST',data:{kind:'key',action:'save',label:'Test',scopes:['posts:read']}})).json();assert.match(k.token,/^pf_/);
  assert.ok(!db.prepare("SELECT value FROM settings WHERE key=?").get('studio:key:'+k.id).value.includes(k.token));
  v=await (await call(e,'/api/studio')).json();assert.equal(v.keys[0].digest,undefined);
  assert.equal((await call(e,'/api/v1/posts',{auth:null,headers:{authorization:'Bearer '+k.token}})).status,200);
@@ -1549,4 +1549,21 @@ test('AI retention prunes only confirmed old results atomically and exports acco
  const detail=await(await call(e,path+'/history/detail?id=old-a')).json();assert.equal(detail.result,null);assert.equal(detail.usage.state,'succeeded');
  const input={provider:'openai',transcript:'fixture',language:'Indonesia'},pre=await(await post('/preview',input)).json();assert.equal(pre.allowed,false);
  assert.equal((await post('',{...input,id:'old-a',fingerprint:pre.fingerprint,confirm:true})).status,409);assert.equal(network,0);db.close();
+});
+
+test('external keys isolate scopes, rotate atomically, expire and preserve legacy read only',async()=>{
+ const {e,db}=setup(),path='/api/studio',post=data=>call(e,path,{method:'POST',data}),read=(route,token)=>call(e,'/api/v1/'+route,{auth:null,headers:{authorization:'Bearer '+token}});
+ const create=await(await post({kind:'key',action:'save',label:'status only'})).json();assert.deepEqual(create.scopes,['status:read']);
+ assert.equal((await read('status',create.token)).status,200);assert.equal((await read('posts',create.token)).status,403);assert.equal((await read('media',create.token)).status,403);
+ assert.equal((await post({kind:'key',action:'save',scopes:['publish:write']})).status,400);
+ const m=await(await post({kind:'key',action:'save',scopes:['media:read','posts:read'],days:1})).json();
+ assert.equal((await read('posts?page=bad',m.token)).status,400);assert.equal((await read('posts',m.token)).status,200);assert.equal((await read('status',m.token)).status,403);
+ assert.equal((await post({kind:'key',action:'rotate',id:m.id,generation:1,confirm:true,scopes:['status:read']})).status,400);
+ const rotated=await(await post({kind:'key',action:'rotate',id:m.id,generation:1,confirm:true,scopes:['posts:read']})).json();assert.equal(rotated.generation,2);assert.equal((await read('posts',m.token)).status,401);assert.equal((await read('posts',rotated.token)).status,200);assert.equal((await read('media',rotated.token)).status,403);
+ assert.equal((await post({kind:'key',action:'rotate',id:m.id,generation:1,confirm:true})).status,409);
+ const key='studio:key:'+m.id,row=JSON.parse(db.prepare('SELECT value FROM settings WHERE key=?').get(key).value);row.expires=1;db.prepare('UPDATE settings SET value=? WHERE key=?').run(JSON.stringify(row),key);assert.equal((await read('posts',rotated.token)).status,401);
+ const legacyToken='pf_'+base64(crypto.getRandomValues(new Uint8Array(32))),digest=base64(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(legacyToken)));db.prepare('INSERT INTO settings VALUES(?,?)').run('studio:key:legacy-test',JSON.stringify({label:'Legacy',created:1,digest}));
+ for(const route of ['status','posts','media'])assert.equal((await read(route,legacyToken)).status,200);
+ const visible=await(await call(e,path)).json();assert.ok(!JSON.stringify(visible).includes(digest));assert.equal(visible.keys.find(k=>k.id==='legacy-test').legacy,true);
+ assert.equal((await post({kind:'key',action:'delete',id:'legacy-test'})).status,200);assert.equal((await read('posts',legacyToken)).status,401);db.close();
 });

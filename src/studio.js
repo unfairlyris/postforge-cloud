@@ -1,4 +1,5 @@
 import {analyticsRoute} from './analytics.js';
+import {publicKey,keyMutation,externalRead} from './external-keys.js';
 import {aiRoute,aiConfigured} from './ai.js';
 import {schedulePolicy} from './schedule-policy.js';
 import {recurringRoute} from './recurring.js';
@@ -28,7 +29,7 @@ export async function studio(req,e,x){
  const u=new URL(req.url),p=u.pathname,method=req.method;
  if(p==='/api/studio'&&method==='GET'){
   const [ideas,templates,metadata,rules,workers,keys,prefs,yt,counts,mediaCounts,account,accounts,meta,tiktok]=await Promise.all([...['idea','template','metadata','rule','worker','key'].map(k=>list(e,x,k)),get(e,x,prefix+'prefs'),get(e,x,prefix+'youtube'),x.all(e,"SELECT platform,state,COUNT(*) AS total FROM posts GROUP BY platform,state"),x.all(e,"SELECT state,COUNT(*) AS total FROM media GROUP BY state"),x.channelBinding(e),x.accountList(e),metaSnapshot(e,x),tiktokSnapshot(e,x)]);
-  return {ideas,templates,metadata,rules,workers,keys:keys.map(({id,label,created})=>({id,label,created})),prefs:prefs||{cleanup:false,timezone:'Asia/Jakarta',dailyTarget:3},youtube:yt&&Number.isFinite(yt.at)&&yt.at>x.now()-30*86400&&accounts.find(a=>a.accountId==='legacy')?.connected?yt:null,account,accounts,meta,tiktok,counts,mediaCounts,storage:!!e.MEDIA,aiConfigured:aiConfigured(e),analyticsConfigured:e.ENABLE_YOUTUBE_ANALYTICS==='1',youtubeCaptionsConfigured:e.ENABLE_YOUTUBE_CAPTIONS==='1',version:'0.7.55'};
+  return {ideas,templates,metadata,rules,workers,keys:keys.map(k=>publicKey(k,x.now())),prefs:prefs||{cleanup:false,timezone:'Asia/Jakarta',dailyTarget:3},youtube:yt&&Number.isFinite(yt.at)&&yt.at>x.now()-30*86400&&accounts.find(a=>a.accountId==='legacy')?.connected?yt:null,account,accounts,meta,tiktok,counts,mediaCounts,storage:!!e.MEDIA,aiConfigured:aiConfigured(e),analyticsConfigured:e.ENABLE_YOUTUBE_ANALYTICS==='1',youtubeCaptionsConfigured:e.ENABLE_YOUTUBE_CAPTIONS==='1',version:'0.7.56'};
  }
  if(['/api/studio/schedule-policy','/api/studio/planner/missed','/api/studio/planner/import-preview'].includes(p))return schedulePolicy(req,e,x,u);
  if(p==='/api/studio/recurring'||p==='/api/studio/recurring/next')return recurringRoute(req,e,x,u);
@@ -59,7 +60,8 @@ export async function studio(req,e,x){
   await x.run(e,"INSERT INTO settings(key,value) VALUES('cleanup',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",d.cleanup?'1':'0');
   return {ok:true};
  }
- if(!['idea','template','metadata','rule','key'].includes(d.kind))throw x.error('Jenis record invalid.');
+ if(d.kind==='key')return keyMutation(e,x,d);
+ if(!['idea','template','metadata','rule'].includes(d.kind))throw x.error('Jenis record invalid.');
  const id=d.id||x.id();if(!keyOK(id))throw x.error('ID invalid.');const k=prefix+d.kind+':'+id;
  if(d.action==='delete'){await x.run(e,'DELETE FROM settings WHERE key=?',k);return {ok:true}}
  if(d.action!=='save')throw x.error('Tindakan invalid.');
@@ -69,7 +71,6 @@ export async function studio(req,e,x){
  if(d.kind==='template'){v={title:safe(d.title,100),caption:safe(d.caption,4500),updated:x.now()};if(!v.title||!v.caption)throw x.error('Nama dan caption wajib.')}
  if(d.kind==='metadata'){if(!d.id||!await x.one(e,"SELECT id FROM media WHERE id=? AND state!='deleted'",id))throw x.error('Media tidak tersedia.',404);v=metadataRecord(d,x.now());}
  if(d.kind==='rule'){if(old?.convertedTo)throw x.error('Rule sudah dikonversi; edit workflow tujuan.',409);if(d.platform!==undefined&&!['youtube','tiktok','instagram','facebook'].includes(d.platform))throw x.error('Platform rule invalid.');v={title:safe(d.title,100),tag:safe(d.tag,80),minScore:num(d.minScore,0,100)||0,enabled:d.enabled===true,platform:['youtube','tiktok','instagram','facebook'].includes(d.platform)?d.platform:'youtube',caption:safe(d.caption,4500),updated:x.now()};if(!v.title)throw x.error('Nama rule wajib.')}
- if(d.kind==='key'){if(old)throw x.error('Buat key baru untuk rotasi.');const token='pf_'+x.random();v={label:safe(d.label,100)||'External client',digest:x.b64(await x.sha(token)),created:x.now()};await put(e,x,k,v);return {id,token};}
  if(d.kind==='rule'){
   const out=await x.run(e,"INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE CASE WHEN json_valid(settings.value) THEN json_extract(settings.value,'$.convertedTo') IS NULL ELSE 0 END",k,JSON.stringify(v));
   if(!out.meta?.changes)throw x.error('Rule telah dikonversi atau berubah.',409);return {id,ok:true};
@@ -81,15 +82,4 @@ export async function heartbeat(req,e,x){
  const k=prefix+'worker:'+d.id;if(!await get(e,x,k)&&(await list(e,x,'worker')).length>=kinds.worker)throw x.error('Batas worker tercapai.',409);
  await put(e,x,k,{name:safe(d.name,100)||d.id,status:safe(d.status,60),job:safe(d.job,120),progress:num(d.progress,0,100),at:x.now()});return {ok:true};
 }
-export async function external(req,e,x){
- const u=new URL(req.url),h=req.headers.get('authorization')||'';
- if(req.method!=='GET'||!/^Bearer pf_[A-Za-z0-9_-]{43}$/.test(h))throw x.error('API access denied.',401);
- const digest=x.b64(await x.sha(h.slice(7)));let ok=false;
- for(const k of await list(e,x,'key'))if(await x.equal(k.digest,digest))ok=true;
- if(!ok)throw x.error('API access denied.',401);
- const page=Math.max(0,Math.min(10000,parseInt(u.searchParams.get('page')||'0',10)||0));
- if(u.pathname==='/api/v1/status')return {storage:!!e.MEDIA,paused:(await x.one(e,"SELECT value FROM settings WHERE key='paused'"))?.value!=='0'};
- if(u.pathname==='/api/v1/media')return {page,items:await x.all(e,"SELECT id,name,size,state,created FROM media ORDER BY created DESC,id LIMIT 50 OFFSET ?",page*50)};
- if(u.pathname==='/api/v1/posts')return {page,items:await x.all(e,"SELECT id,media_id,platform,title,privacy,due,state,remote_id,error FROM posts ORDER BY updated DESC,id LIMIT 50 OFFSET ?",page*50)};
- throw x.error('Not found.',404);
-}
+export async function external(req,e,x){return externalRead(req,e,x)}

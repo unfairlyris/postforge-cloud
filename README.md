@@ -1,6 +1,6 @@
-# PostForge Cloud / 0.7.55
+# PostForge Cloud / 0.7.56
 
-Current checkpoint: 07E.2b archived prompt and terminal batch content retirement, identity tombstones retained. 07F acceptance next; Instagram Insights and production migrations/live provider verification pending. R2 deferred.
+Current checkpoint: 08A.1 scoped external read keys, expiry and rotation. 07F live acceptance/Instagram unresolved. No write scope or production migration enabled. R2 deferred.
 
 **Studio extension:** see [STUDIO-API.md](docs/STUDIO-API.md) for current capabilities, read-only API keys, worker heartbeat, YouTube statistics and known limitations. Automatic cleanup defaults OFF unless enabled by the owner. v0.3.0 adds bulk operations, draft-generating rules, drag-and-drop planner, optional AI Studio and YouTube Analytics, metadata backup/limited restore, dark theme, and an optional folder watcher. Legacy setup instructions below remain relevant.
 
