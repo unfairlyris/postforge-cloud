@@ -23,7 +23,7 @@ test('Chromium workspace: navigation, keyboard palette, notifications, jobs, mob
    if(p==='/api/studio/backup/v2')data=recoveryManifest;
    else if(p==='/api/studio/restore/preview'){assert.equal(route.request().postDataJSON().manifest.checksum,'mock-checksum');data={remaining:200,rows:[{id:'studio:idea:fixture',title:'Recovered idea',status:'new'}],previewDigest:'mock-preview'}}
    else if(p==='/api/studio/restore/v2'){const d=route.request().postDataJSON();assert.equal(d.confirm,true);assert.equal(d.previewDigest,'mock-preview');assert.deepEqual(d.ids,['studio:idea:fixture']);restoredCount++;data={restored:1}}
-   else if(p==='/api/studio/webhooks')data={ready:true,configured:false,subscriptions:[],deliveries:[]};
+   else if(p==='/api/studio/webhooks')data={ready:true,configured:false,subscriptions:[],deliveries:[],events:[],destinations:[],types:[]};
    else if(p==='/api/studio/external-requests'){if(route.request().method()==='POST'){externalDecision=route.request().postDataJSON();data={ok:true}}else data={ready:true,enabled:true,rows:externalDecision?[]:[{id:'request-fixture',kind:'schedule',state:'pending',created:now,key_id:'key-fixture',digest:'fixture-digest',proposal:{title:'Review fixture',accountId:'legacy',channelId:'channel',due:now+86400,privacy:'private',madeForKids:false,caption:'caption',postId:'p1',mediaId:'m1'}}],hasMore:false}}
    else if(p==='/api/state')data={posts:[post,ig,tt],media:[media,freshMedia],audit:[],storageEnabled:true,storageUsed:100,storageLimit:1000,fileLimit:80000000,paused:true};
    else if(p==='/api/studio'&&route.request().method()==='POST'){const d=route.request().postDataJSON();if(d.kind==='prefs')workspacePrefs={timezone:d.timezone,dailyTarget:d.dailyTarget,cleanup:d.cleanup};data={ok:true}}
